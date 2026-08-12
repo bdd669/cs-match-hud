@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>CS 对局 HUD - CS2 HUD 工作台</title>
+    <meta
+      name="description"
+      content="CS 对局 HUD是一款面向 CS2 的 HUD 工作台，提供急停评估、开枪稳定、悬浮 HUD 与 Xbox Game Bar 小组件。"
+    />
+    <meta name="theme-color" content="#f7f8fa" />
+    <meta name="application-name" content="CS 对局 HUD" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="CS 对局 HUD - CS2 HUD 工作台" />
+    <meta
+      property="og:description"
+      content="在游戏内查看急停评估与开枪稳定反馈，支持无边框悬浮 HUD 和独占全屏 Game Bar。"
+    />
+    <meta property="og:image" content="assets/screenshots/counter-strafing.png" />
+    <meta property="og:image:alt" content="CS 对局 HUD急停 HUD 实机画面" />
+    <link rel="icon" href="assets/brand/logo.png" />
+    <link rel="stylesheet" href="css/styles.css" />
+  </head>
+  <body>
+    <header class="site-header" id="site-header">
+      <nav class="nav" aria-label="主导航">
+        <a class="brand" href="#home" aria-label="CS 对局 HUD首页">
+          <img src="assets/brand/logo.png" alt="" width="34" height="34" />
+          <span>CS 对局 HUD</span>
+        </a>
+        <div class="nav__links">
+          <a href="#workspace">HUD 工作台</a>
+          <a href="#workflow">使用流程</a>
+          <a href="#safety">安全说明</a>
+        </div>
+        <a
+          class="button button--primary button--small"
+          href="https://cdn.lunaris.win/qianjiachun/cs-match-hud/cs-match-hud.exe?download"
+        >下载</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="hero" id="home" aria-labelledby="hero-title">
+        <div class="hero__shade" aria-hidden="true"></div>
+        <div class="hero__content">
+          <p class="eyebrow">CS2 HUD WORKSPACE</p>
+          <h1 id="hero-title">CS 对局 HUD</h1>
+          <p class="hero__lead">把急停质量和开枪稳定直接带进对局。一个工作台，管理当前与未来的所有 HUD。</p>
+          <div class="hero__actions">
+            <a
+              class="button button--primary"
+              href="https://cdn.lunaris.win/qianjiachun/cs-match-hud/cs-match-hud.exe?download"
+            >下载 Windows 版</a>
+            <a
+              class="button button--secondary"
+              href="https://github.com/qianjiachun/cs-match-hud"
+            >查看源码</a>
+          </div>
+          <p class="hero__meta">Windows 10+ · 无边框 HUD · Xbox Game Bar</p>
+        </div>
+      </section>
+
+      <section class="band workspace" id="workspace" aria-labelledby="workspace-title">
+        <div class="section-grid">
+          <div class="section-copy">
+            <p class="eyebrow eyebrow--dark">BUILT-IN HUD</p>
+            <h2 id="workspace-title">急停 HUD</h2>
+            <p>同一个模块管理两块悬浮 HUD 与 Game Bar 小组件，可独立控制显示，也可同时记录。</p>
+
+            <dl class="module-list">
+              <div>
+                <dt>急停评估</dt>
+                <dd>观察方向切换时机，区分完美、优秀、偏早与偏晚。</dd>
+              </div>
+              <div>
+                <dt>开枪稳定</dt>
+                <dd>量化开火瞬间的移动误差与稳定占比。</dd>
+              </div>
+              <div>
+                <dt>显示模式</dt>
+                <dd>无边框/窗口使用悬浮 HUD，独占全屏使用 Game Bar。</dd>
+              </div>
+            </dl>
+          </div>
+
+          <figure class="product-shot">
+            <img
+              src="assets/screenshots/counter-strafing.png"
+              alt="CS2 中显示急停评估折线和开枪稳定柱状图"
+              width="600"
+              height="800"
+              loading="lazy"
+            />
+            <figcaption>急停评估与开枪稳定 HUD 实机效果</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section class="band workflow" id="workflow" aria-labelledby="workflow-title">
+        <div class="section-inner">
+          <p class="eyebrow eyebrow--dark">WORKFLOW</p>
+          <h2 id="workflow-title">三步进入状态</h2>
+          <ol class="steps">
+            <li>
+              <span class="step-index">01</span>
+              <h3>选择显示模式</h3>
+              <p>首次选择全屏或无边框/窗口模式，后续自动沿用。</p>
+            </li>
+            <li>
+              <span class="step-index">02</span>
+              <h3>开始记录</h3>
+              <p>需要 GSI 增强时，此刻才按需配置，不在启动时静默写入。</p>
+            </li>
+            <li>
+              <span class="step-index">03</span>
+              <h3>查看反馈</h3>
+              <p>在游戏内观察实时 HUD，回到详情页查看统计与调整模块配置。</p>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <section class="band safety" id="safety" aria-labelledby="safety-title">
+        <div class="section-inner safety__inner">
+          <div>
+            <p class="eyebrow">LOCAL &amp; TRANSPARENT</p>
+            <h2 id="safety-title">只做 HUD 需要的事</h2>
+          </div>
+          <ul>
+            <li>不读取游戏内存，不注入游戏进程。</li>
+            <li>本地监听已配置输入并计算急停指标。</li>
+            <li>可选 GSI 只管理本软件专属配置。</li>
+            <li>GSI 断连时自动回退到基础模型。</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="download-band" aria-labelledby="download-title">
+        <div>
+          <h2 id="download-title">开始使用 CS 对局 HUD</h2>
+          <p>独立安装、独立更新，不会覆盖 CS 匹配助手。</p>
+        </div>
+        <a
+          class="button button--primary"
+          href="https://github.com/qianjiachun/cs-match-hud/releases/latest"
+        >前往 GitHub Release</a>
+      </section>
+    </main>
+
+    <footer>
+      <span>CS 对局 HUD</span>
+      <span>© <span id="year"></span> 小淳 · MIT License</span>
+    </footer>
+
+    <script src="js/main.js"></script>
+  </body>
+</html>
