@@ -608,11 +608,11 @@ fn query_widget_trust_status(installed_version: Option<&str>) -> GameBarWidgetTr
     }
 }
 
-/// Widget 安装工作目录：与主程序 exe 同级的 `gamebar-widget-install/`
+/// Widget 安装工作目录：使用系统临时目录，避免在便携程序目录留下运行文件。
 fn widget_workspace_root() -> Result<PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("无法获取程序路径: {e}"))?;
-    let dir = exe.parent().ok_or_else(|| "无法定位程序目录".to_string())?;
-    Ok(dir.join("gamebar-widget-install"))
+    Ok(std::env::temp_dir()
+        .join("cs-match-hud")
+        .join("gamebar-widget-install"))
 }
 
 fn build_widget_zip_name(version: &str) -> String {
