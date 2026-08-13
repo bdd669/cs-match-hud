@@ -1759,6 +1759,9 @@ pub fn init_hud_window(app: &AppHandle) -> Result<(), String> {
         HUD_WINDOW_LABEL,
         WebviewUrl::App("counter-strafing-hud.html".into()),
     )
+    .data_directory(crate::portable_webview_data_dir().map_err(|e| {
+        format!("无法定位 WebView 数据目录: {e}")
+    })?)
     .title("")
     .decorations(false)
     .transparent(true)
@@ -1796,6 +1799,9 @@ pub fn init_assessment_hud_window(app: &AppHandle) -> Result<(), String> {
         ASSESSMENT_HUD_WINDOW_LABEL,
         WebviewUrl::App("counter-strafing-assessment-hud.html".into()),
     )
+    .data_directory(crate::portable_webview_data_dir().map_err(|e| {
+        format!("无法定位 WebView 数据目录: {e}")
+    })?)
     .title("")
     .decorations(false)
     .transparent(true)

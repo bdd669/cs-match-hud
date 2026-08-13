@@ -12,6 +12,7 @@
   "app": {
     "windows": [
       {
+        "create": false,
         "label": "main",
         "title": "CS 对局 HUD - By 小淳",
         "width": 1280,
