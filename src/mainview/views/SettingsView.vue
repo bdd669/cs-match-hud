@@ -1,15 +1,16 @@
 <script setup lang="ts">
-import { Info, Monitor, ScrollText, Settings } from 'lucide-vue-next';
+import { Info, Monitor, ScrollText, Settings, SlidersHorizontal } from 'lucide-vue-next';
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import AboutSettingsSection from '../components/settings/AboutSettingsSection.vue';
 import ChangelogSettingsSection from '../components/settings/ChangelogSettingsSection.vue';
 import SettingsLanguageMenu from '../components/settings/SettingsLanguageMenu.vue';
+import GeneralSettingsSection from '../components/settings/GeneralSettingsSection.vue';
 import HudDisplaySettingsSection from '../components/settings/HudDisplaySettingsSection.vue';
 import type { GameDisplayMode } from '../composables/useHudEnvironmentState';
 import type { useGameBarWidget } from '../composables/useGameBarWidget';
 
-type SettingsTab = 'displayMode' | 'changelog' | 'about';
+type SettingsTab = 'displayMode' | 'general' | 'changelog' | 'about';
 
 const props = defineProps<{
   requestedTab?: SettingsTab;
@@ -25,6 +26,7 @@ const activeTab = ref<SettingsTab>('displayMode');
 
 const navItems = computed(() => [
   { id: 'displayMode' as const, label: t('settings.displayMode'), desc: t('settings.displayModeDesc'), icon: Monitor },
+  { id: 'general' as const, label: t('settings.general'), desc: t('settings.generalDesc'), icon: SlidersHorizontal },
   { id: 'changelog' as const, label: t('settings.changelog'), desc: t('settings.changelogDesc'), icon: ScrollText },
   { id: 'about' as const, label: t('settings.about'), desc: t('settings.aboutDesc'), icon: Info },
 ]);
@@ -55,7 +57,7 @@ const activeMeta = computed(() => navItems.value.find((item) => item.id === acti
           v-for="item in navItems"
           :key="item.id"
           type="button"
-          class="relative flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-left transition-[background-color,color,scale] duration-150 active:scale-[0.96]"
+          class="relative flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-left outline-none transition-[background-color,color,scale] duration-150 active:scale-[0.96]"
           :class="activeTab === item.id ? 'bg-accent/10 text-accent' : 'text-fg-secondary hover:bg-elevated hover:text-fg'"
           :aria-current="activeTab === item.id ? 'page' : undefined"
           @click="activeTab = item.id"
@@ -85,6 +87,7 @@ const activeMeta = computed(() => navItems.value.find((item) => item.id === acti
             :widget="widget"
             @change-mode="emit('changeDisplayMode', $event)"
           />
+          <GeneralSettingsSection v-else-if="activeTab === 'general'" key="general" />
           <ChangelogSettingsSection v-else-if="activeTab === 'changelog'" key="changelog" />
           <AboutSettingsSection v-else key="about" />
         </Transition>
