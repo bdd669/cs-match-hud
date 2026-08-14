@@ -147,20 +147,4 @@ function activate() {
   opacity: 0;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .hud-status-island,
-  .hud-island-enter-active,
-  .hud-island-leave-active,
-  .hud-island-enter-active .hud-status-island__content,
-  .hud-island-leave-active .hud-status-island__content,
-  .hud-island-content-enter-active,
-  .hud-island-content-leave-active {
-    animation: none;
-    transition-duration: 0ms;
-  }
-
-  .hud-status-island .animate-spin {
-    animation: none;
-  }
-}
 </style>

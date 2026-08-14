@@ -123,12 +123,4 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown));
   transform: translateY(8px) scale(0.97);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .hud-clear-dialog-enter-active,
-  .hud-clear-dialog-leave-active,
-  .hud-clear-dialog-enter-active .hud-clear-dialog__panel,
-  .hud-clear-dialog-leave-active .hud-clear-dialog__panel {
-    transition-duration: 0ms;
-  }
-}
 </style>
