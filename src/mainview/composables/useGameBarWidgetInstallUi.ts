@@ -168,6 +168,8 @@ export function useGameBarWidgetInstallUi(
         return l('请先手动关闭 Smart App Control，再返回重新检测。', 'Turn off Smart App Control manually, then return and detect again.');
       case 'dependencyInUse':
         return l('Windows 检测到共享运行库仍被其他应用占用，自动关闭重试也未能释放。请关闭下列应用后重试；若仍失败，请重启电脑并优先安装小组件。', 'Other apps are still using the shared runtime after the automatic retry. Close the apps below and retry. If it still fails, restart Windows and install the Widget before opening other apps.');
+      case 'firewallServiceUnavailable':
+        return l('安装器已尝试启动 Windows 防火墙、基础筛选引擎和 RPC 服务，但 AppX 注册端点仍不可用（0x800706D9）。这通常是网吧系统策略或系统组件损坏所致，请联系机器管理员恢复 BFE 与 MpsSvc 服务后重试。', 'Setup tried to start Windows Firewall, Base Filtering Engine, and RPC services, but the AppX registration endpoint is still unavailable (0x800706D9). A system policy or damaged Windows component is usually responsible; ask the machine administrator to restore BFE and MpsSvc, then retry.');
       case 'installDiagnosticsUnavailable':
         return l('安装诊断目录不可用。原始错误已尽量保留在安装包装日志中，请检查日志路径后重试。', 'The setup diagnostics directory is unavailable. The original error was preserved in the wrapper log when possible; check that log path and retry.');
       case 'loopbackRepairFailed':

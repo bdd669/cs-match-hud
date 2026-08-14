@@ -327,6 +327,138 @@ function Get-WdacState {
     }
 }
 
+function Test-FirewallPolicyEndpoint {
+    $probeErrors = @()
+
+    if (Get-Command Get-NetFirewallProfile -ErrorAction SilentlyContinue) {
+        try {
+            $profiles = @(Get-NetFirewallProfile -ErrorAction Stop)
+            if ($profiles.Count -gt 0) {
+                Write-InstallDetail -Message "Windows Firewall policy endpoint is available through Get-NetFirewallProfile ($($profiles.Count) profiles)"
+                return $true
+            }
+            $probeErrors += 'Get-NetFirewallProfile returned no profiles'
+        } catch {
+            $probeErrors += "Get-NetFirewallProfile: $($_.Exception.Message)"
+        }
+    }
+
+    $policy = $null
+    try {
+        $policy = New-Object -ComObject HNetCfg.FwPolicy2 -ErrorAction Stop
+        [void]$policy.CurrentProfileTypes
+        Write-InstallDetail -Message 'Windows Firewall policy endpoint is available through HNetCfg.FwPolicy2'
+        return $true
+    } catch {
+        $probeErrors += "HNetCfg.FwPolicy2: $($_.Exception.Message)"
+    } finally {
+        if ($policy) {
+            try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($policy) } catch { }
+        }
+    }
+
+    Write-InstallDetail -Message "Windows Firewall policy endpoint probe failed: $($probeErrors -join ' | ')"
+    return $false
+}
+
+function Wait-FirewallPolicyEndpoint {
+    param([int]$Attempts = 20)
+
+    for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
+        if (Test-FirewallPolicyEndpoint) { return $true }
+        if ($attempt -lt $Attempts) { Start-Sleep -Milliseconds 500 }
+    }
+    return $false
+}
+
+function Restart-WindowsFirewallService {
+    try {
+        Restart-Service -Name 'MpsSvc' -Force -ErrorAction Stop
+        $service = Get-Service -Name 'MpsSvc' -ErrorAction Stop
+        for ($probe = 0; $probe -lt 30; $probe++) {
+            $service.Refresh()
+            if ($service.Status -eq 'Running') {
+                Write-InstallDetail -Message 'Restarted Windows service MpsSvc to refresh its RPC endpoint registration'
+                return
+            }
+            Start-Sleep -Milliseconds 500
+        }
+    } catch {
+        $restartError = $_.Exception.Message
+        Write-InstallDetail -Message "Could not restart Windows service MpsSvc: $restartError"
+        if (Wait-FirewallPolicyEndpoint -Attempts 4) {
+            Write-InstallDetail -Message 'Windows Firewall policy endpoint recovered without restarting MpsSvc'
+            return
+        }
+        throw "firewallServiceRepairFailed: could not restart Windows service 'MpsSvc': $restartError (0x800706D9)"
+    }
+    throw "firewallServiceRepairFailed: Windows service 'MpsSvc' did not recover after restart (0x800706D9)"
+}
+
+function Ensure-AppxNetworkRegistrationServices {
+    param([switch]$RefreshFirewallEndpoint)
+
+    # AppX registers internetClient through the Windows Firewall service even when
+    # firewall profiles themselves are disabled. A stopped BFE/MpsSvc causes 0x800706D9.
+    $requirements = @(
+        [pscustomobject]@{ Name = 'RpcEptMapper'; RepairStartup = $false },
+        [pscustomobject]@{ Name = 'DcomLaunch';   RepairStartup = $false },
+        [pscustomobject]@{ Name = 'RpcSs';        RepairStartup = $false },
+        [pscustomobject]@{ Name = 'BFE';          RepairStartup = $true },
+        [pscustomobject]@{ Name = 'MpsSvc';       RepairStartup = $true }
+    )
+
+    foreach ($requirement in $requirements) {
+        try {
+            $service = Get-Service -Name $requirement.Name -ErrorAction Stop
+        } catch {
+            throw "firewallServiceRepairFailed: required Windows service '$($requirement.Name)' is unavailable: $($_.Exception.Message) (0x800706D9)"
+        }
+
+        Write-InstallDetail -Message "Windows service $($requirement.Name): status=$($service.Status) startType=$($service.StartType)"
+        if ($service.Status -eq 'Running') { continue }
+
+        if ($requirement.RepairStartup -and $service.StartType -eq 'Disabled') {
+            try {
+                Set-Service -Name $requirement.Name -StartupType Automatic -ErrorAction Stop
+                Write-InstallDetail -Message "Changed Windows service $($requirement.Name) startup type from Disabled to Automatic"
+            } catch {
+                throw "firewallServiceRepairFailed: could not enable Windows service '$($requirement.Name)': $($_.Exception.Message) (0x800706D9)"
+            }
+        }
+
+        try {
+            Start-Service -Name $requirement.Name -ErrorAction Stop
+            for ($probe = 0; $probe -lt 30; $probe++) {
+                Start-Sleep -Milliseconds 500
+                $service.Refresh()
+                if ($service.Status -eq 'Running') { break }
+            }
+        } catch {
+            throw "firewallServiceRepairFailed: could not start Windows service '$($requirement.Name)': $($_.Exception.Message) (0x800706D9)"
+        }
+
+        if ($service.Status -ne 'Running') {
+            throw "firewallServiceRepairFailed: Windows service '$($requirement.Name)' did not reach Running state (0x800706D9)"
+        }
+        Write-InstallDetail -Message "Started Windows service $($requirement.Name)"
+    }
+
+    if ($RefreshFirewallEndpoint) {
+        Restart-WindowsFirewallService
+    }
+
+    if (Wait-FirewallPolicyEndpoint -Attempts 20) { return }
+
+    if (-not $RefreshFirewallEndpoint) {
+        Write-InstallDetail -Message 'Windows Firewall policy endpoint is unavailable; restarting MpsSvc once'
+        Restart-WindowsFirewallService
+        if (Wait-FirewallPolicyEndpoint -Attempts 20) { return }
+    }
+
+    throw 'firewallServiceRepairFailed: Windows Firewall policy endpoint is unavailable after service recovery (0x800706D9)'
+}
+
 function Read-PackageManifest {
     param([Parameter(Mandatory = $true)][string]$PackagePath)
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -675,6 +807,19 @@ function Test-AppxPackageInUseError {
     return (($parts -join ' ') -match '(?i)0x80073D02')
 }
 
+function Test-AppxFirewallEndpointError {
+    param($ErrorRecord)
+
+    $parts = @(
+        [string]$ErrorRecord.Exception.Message
+        [string]$ErrorRecord.FullyQualifiedErrorId
+    )
+    if ($ErrorRecord.Exception.HResult) {
+        $parts += ('0x{0:X8}' -f ($ErrorRecord.Exception.HResult -band 0xFFFFFFFF))
+    }
+    return (($parts -join ' ') -match '(?i)0x800706D9|windows\.firewall|endpoint mapper|终结点映射器')
+}
+
 function Get-BlockingPackagesFromMessage {
     param([string]$Message)
 
@@ -691,7 +836,8 @@ function Install-WidgetAppxPackage {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
         [string[]]$DependencyPaths = @(),
-        [switch]$SkipSameVersionRemoval
+        [switch]$SkipSameVersionRemoval,
+        [switch]$SkipFirewallRepairRetry
     )
 
     Write-InstallDetail -Message "Package path: $Path"
@@ -711,11 +857,18 @@ function Install-WidgetAppxPackage {
         return
     } catch {
         $firstError = $_
+        if (-not $SkipFirewallRepairRetry -and (Test-AppxFirewallEndpointError $firstError)) {
+            Write-InstallStep -Message (L 'Windows 防火墙注册服务中断，正在自动修复后重试…' 'Windows Firewall registration services were interrupted. Repairing and retrying…') -Kind retry
+            Write-InstallDetail -Message "AppX firewall endpoint failure; attempting service recovery: $($firstError.Exception.Message)"
+            Ensure-AppxNetworkRegistrationServices -RefreshFirewallEndpoint
+            Install-WidgetAppxPackage -Path $Path -DependencyPaths $DependencyPaths -SkipSameVersionRemoval:$SkipSameVersionRemoval -SkipFirewallRepairRetry
+            return
+        }
         if (-not $SkipSameVersionRemoval -and (Test-SamePackageReinstallError $firstError)) {
             Write-InstallStep -Message (L '检测到旧版本，正在清理后重新安装…' 'Removing an older version before reinstalling…') -Kind retry
             Write-InstallDetail -Message "Same-version reinstall: $($firstError.Exception.Message)"
             Remove-InstalledWidgetPackages -Names @($PackageName)
-            Install-WidgetAppxPackage -Path $Path -DependencyPaths $DependencyPaths -SkipSameVersionRemoval
+            Install-WidgetAppxPackage -Path $Path -DependencyPaths $DependencyPaths -SkipSameVersionRemoval -SkipFirewallRepairRetry:$SkipFirewallRepairRetry
             return
         }
 
@@ -731,11 +884,18 @@ function Install-WidgetAppxPackage {
         Invoke-AddAppxPackageAttempt -Params $params -ForceApplicationShutdown
     } catch {
         $retryError = $_
+        if (-not $SkipFirewallRepairRetry -and (Test-AppxFirewallEndpointError $retryError)) {
+            Write-InstallStep -Message (L 'Windows 防火墙注册服务中断，正在自动修复后重试…' 'Windows Firewall registration services were interrupted. Repairing and retrying…') -Kind retry
+            Write-InstallDetail -Message "AppX firewall endpoint failure after ForceApplicationShutdown; attempting service recovery: $($retryError.Exception.Message)"
+            Ensure-AppxNetworkRegistrationServices -RefreshFirewallEndpoint
+            Install-WidgetAppxPackage -Path $Path -DependencyPaths $DependencyPaths -SkipSameVersionRemoval:$SkipSameVersionRemoval -SkipFirewallRepairRetry
+            return
+        }
         if (-not $SkipSameVersionRemoval -and (Test-SamePackageReinstallError $retryError)) {
             Write-InstallStep -Message (L '检测到旧版本，正在清理后重新安装…' 'Removing an older version before reinstalling…') -Kind retry
             Write-InstallDetail -Message "Same-version reinstall: $($retryError.Exception.Message)"
             Remove-InstalledWidgetPackages -Names @($PackageName)
-            Install-WidgetAppxPackage -Path $Path -DependencyPaths $DependencyPaths -SkipSameVersionRemoval
+            Install-WidgetAppxPackage -Path $Path -DependencyPaths $DependencyPaths -SkipSameVersionRemoval -SkipFirewallRepairRetry:$SkipFirewallRepairRetry
             return
         }
         if (Test-AppxPackageInUseError $retryError) {
@@ -841,6 +1001,9 @@ function Assert-TrustedWidgetSignatures {
 
 function Get-InstallIssue {
     param([string]$Message)
+    if ($Message -match '(?i)firewallServiceRepairFailed|0x800706D9|windows\.firewall|endpoint mapper|终结点映射器') {
+        return [pscustomobject]@{ issueCode = 'firewallServiceUnavailable'; requiredAction = 'repairWindowsFirewallAndRetry'; retryable = $true; blockingPackages = @() }
+    }
     if ($Message -match '(?i)0x80073D02') {
         return [pscustomobject]@{
             issueCode = 'dependencyInUse'
@@ -930,6 +1093,9 @@ try {
 
     Write-InstallStep -Message (L '正在检查运行环境…' 'Checking system requirements…') -Kind default
     Write-InstallDetail -Message "Preflight: $($preflight | ConvertTo-Json -Depth 8 -Compress)"
+
+    Write-InstallStep -Message (L '正在检查 Windows 部署与防火墙服务…' 'Checking Windows deployment and Firewall services…') -Kind default
+    Ensure-AppxNetworkRegistrationServices
 
     $depDir = Join-Path $Dir 'Dependencies\x64'
     $dependencyPaths = @()
