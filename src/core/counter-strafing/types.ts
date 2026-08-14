@@ -198,6 +198,7 @@ export interface CounterStrafingSettings {
   enabled: boolean;
   /** @deprecated Display mode is now application-level; retained for settings compatibility. */
   displayMode: string;
+  /** Application-wide filter preference; kept in this payload for settings compatibility. */
   gsiEnhancementEnabled: boolean;
   keyMap: CounterStrafingKeyMap;
   stopSettleMs: number;

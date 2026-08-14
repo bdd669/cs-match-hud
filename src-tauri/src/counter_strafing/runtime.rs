@@ -772,14 +772,20 @@ impl CounterStrafingRuntime {
     }
 
     pub fn reset_settings(&self, app: &AppHandle) -> Result<CounterStrafingSnapshot, String> {
-        let (hud_visible, assessment_hud_visible) = {
+        let (hud_visible, assessment_hud_visible, gsi_enhancement_enabled) = {
             let inner = self.inner.lock().unwrap();
-            (inner.hud_visible, inner.assessment_hud_visible)
+            (
+                inner.hud_visible,
+                inner.assessment_hud_visible,
+                inner.settings.gsi_enhancement_enabled,
+            )
         };
 
         let mut defaults = CounterStrafingSettings::default();
         defaults.hud_visible = hud_visible;
         defaults.assessment_hud_visible = assessment_hud_visible;
+        // Filtering is application-wide and must not be changed by a single HUD reset.
+        defaults.gsi_enhancement_enabled = gsi_enhancement_enabled;
         save_counter_strafing_settings(&defaults)?;
 
         let snap = {
