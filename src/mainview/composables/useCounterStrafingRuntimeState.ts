@@ -11,6 +11,8 @@ import {
   onCounterStrafingShot,
   onCounterStrafingSnapshot,
   onCounterStrafingStatus,
+  removeCounterStrafingGsiConfig,
+  saveCounterStrafingSettings,
 } from '@core/counter-strafing/native';
 import {
   appendAssessmentRecord,
@@ -208,6 +210,31 @@ export async function clearCounterStrafingRuntimeData(): Promise<CounterStrafing
   }
 }
 
+export async function toggleGsiEnhancementEnabled(target?: boolean): Promise<boolean> {
+  const next = target ?? !counterStrafingRuntimeSettings.value.gsiEnhancementEnabled;
+  if (!hasTauriRuntime) {
+    counterStrafingRuntimeSettings.value = {
+      ...counterStrafingRuntimeSettings.value,
+      gsiEnhancementEnabled: next,
+    };
+    return next;
+  }
+  const nextSettings = {
+    ...counterStrafingRuntimeSettings.value,
+    gsiEnhancementEnabled: next,
+  };
+  const updatedSnapshot = await saveCounterStrafingSettings(nextSettings);
+  applyCounterStrafingShootingSnapshot(updatedSnapshot);
+  counterStrafingRuntimeSettings.value = nextSettings;
+  if (!next) {
+    snapshot.value = {
+      ...snapshot.value,
+      gsiStatus: await removeCounterStrafingGsiConfig(),
+    };
+  }
+  return next;
+}
+
 export function useCounterStrafingRuntimeState() {
   return {
     snapshot: readonly(snapshot),
@@ -220,5 +247,6 @@ export function useCounterStrafingRuntimeState() {
     initialize: initializeCounterStrafingRuntimeState,
     refresh: refreshCounterStrafingRuntimeState,
     clear: clearCounterStrafingRuntimeData,
+    toggleGsiEnhancement: toggleGsiEnhancementEnabled,
   };
 }

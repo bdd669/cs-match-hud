@@ -27,7 +27,7 @@ startupMark('app setup start');
 const UpdateDialog = defineAsyncComponent(() => import('./components/UpdateDialog.vue'));
 
 type AppView = 'home' | 'settings' | 'hud';
-type SettingsTab = 'displayMode' | 'changelog' | 'about';
+type SettingsTab = 'displayMode' | 'general' | 'changelog' | 'about';
 
 const { t } = useI18n();
 const currentView = ref<AppView>('home');
@@ -183,7 +183,9 @@ startupMark('app setup end');
         <HudWorkbenchView
           class="h-full"
           :modules="HUD_MODULES"
+          :game-display-mode="environment.gameDisplayMode.value"
           @open="openHud"
+          @open-display-settings="openHudDisplaySettings"
         />
       </div>
 

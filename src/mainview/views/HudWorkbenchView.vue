@@ -1,22 +1,28 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { Activity } from 'lucide-vue-next';
 import type { HudModuleDefinition, HudModuleId } from '../modules/hudModules';
 import { showToast } from '../composables/useCopyFeedback';
+import type { GameDisplayMode } from '../composables/useHudEnvironmentState';
 import HudModuleCard from '../components/home/HudModuleCard.vue';
 import HudDataClearDialog from '../components/home/HudDataClearDialog.vue';
+import WorkbenchGlobalBar from '../components/home/WorkbenchGlobalBar.vue';
+import WorkbenchDiagnosticFooter from '../components/home/WorkbenchDiagnosticFooter.vue';
 
 const props = defineProps<{
   modules: readonly HudModuleDefinition[];
+  gameDisplayMode?: GameDisplayMode | null;
 }>();
 
 const emit = defineEmits<{
   open: [id: HudModuleId];
+  openDisplaySettings: [];
 }>();
 
 const { t } = useI18n();
+
 const clearTarget = ref<HudModuleDefinition | null>(null);
+const busyBatch = ref(false);
 
 const runningCount = computed(
   () => props.modules.filter((module) => module.controller.listening.value).length,
@@ -29,6 +35,40 @@ async function toggleModule(module: HudModuleDefinition) {
 
   if (result.ok || result.reason === 'display-mode-required') return;
   showToast(result.error, 'warning');
+}
+
+async function handleBatchStart() {
+  if (busyBatch.value) return;
+  busyBatch.value = true;
+  try {
+    for (const mod of props.modules) {
+      if (!mod.controller.listening.value) {
+        const res = await mod.controller.start();
+        if (!res.ok && res.reason !== 'display-mode-required') {
+          showToast(res.error, 'warning');
+        }
+      }
+    }
+  } finally {
+    busyBatch.value = false;
+  }
+}
+
+async function handleBatchStop() {
+  if (busyBatch.value) return;
+  busyBatch.value = true;
+  try {
+    for (const mod of props.modules) {
+      if (mod.controller.listening.value) {
+        const res = await mod.controller.stop();
+        if (!res.ok) {
+          showToast(res.error, 'warning');
+        }
+      }
+    }
+  } finally {
+    busyBatch.value = false;
+  }
 }
 
 function requestClear(module: HudModuleDefinition) {
@@ -51,40 +91,38 @@ async function confirmClear() {
 
 <template>
   <div class="h-full overflow-y-auto bg-base">
-    <div class="mx-auto flex min-h-full w-full max-w-[1120px] flex-col px-6 py-5">
-      <header class="workbench-enter workbench-enter--header flex min-h-11 flex-wrap items-end justify-between gap-4">
-        <div class="min-w-0">
-          <h1 class="text-[20px] font-semibold leading-tight text-fg">{{ t('home.title') }}</h1>
-          <p class="mt-1 text-[12px] leading-relaxed text-fg-muted">{{ t('home.description') }}</p>
-        </div>
+    <div class="mx-auto flex min-h-full w-full max-w-295 flex-col gap-4 p-4 sm:p-6">
+      <!-- 全局状态与主控顶栏 -->
+      <WorkbenchGlobalBar
+        :modules="modules"
+        :running-count="runningCount"
+        :busy-batch="busyBatch"
+        @batch-start="handleBatchStart"
+        @batch-stop="handleBatchStop"
+      />
 
-        <div
-          class="flex min-h-8 shrink-0 items-center gap-2 rounded-full bg-surface px-3 text-[11px] text-fg-muted shadow-[0_0_0_1px_rgb(15_23_42/0.06)]"
-          role="status"
-        >
-          <Activity class="size-3.5" :class="runningCount ? 'text-emerald-600' : 'text-fg-muted'" aria-hidden="true" />
-          <span class="tabular-nums">
-            {{ runningCount ? t('home.runningCount', { count: runningCount }) : t('home.allStopped') }}
-          </span>
-        </div>
-      </header>
+      <!-- 主内容区：小巧精致的 Flex 换行卡片流 -->
+      <main class="flex flex-1 flex-wrap items-start gap-4" :aria-label="t('home.moduleList')">
+        <HudModuleCard
+          v-for="(module, index) in modules"
+          :key="module.id"
+          class="workbench-enter"
+          :class="`workbench-enter--card-${Math.min(index + 1, 3)}`"
+          :module="module"
+          @open="emit('open', $event)"
+          @toggle="toggleModule"
+          @clear="requestClear"
+        />
+      </main>
 
-      <section class="mt-4 flex-1" :aria-label="t('home.moduleList')">
-        <div class="grid gap-4">
-          <HudModuleCard
-            v-for="(module, index) in modules"
-            :key="module.id"
-            class="workbench-enter"
-            :class="`workbench-enter--card-${Math.min(index + 1, 3)}`"
-            :module="module"
-            @open="emit('open', $event)"
-            @toggle="toggleModule"
-            @clear="requestClear"
-          />
-        </div>
-      </section>
+      <!-- 底部运行环境诊断通道栏 -->
+      <WorkbenchDiagnosticFooter
+        :game-display-mode="gameDisplayMode ?? null"
+        @open-display-settings="emit('openDisplaySettings')"
+      />
     </div>
 
+    <!-- 清除数据确认弹窗 -->
     <HudDataClearDialog
       :open="Boolean(clearTarget)"
       :module-name="clearTarget ? t(clearTarget.titleKey) : ''"

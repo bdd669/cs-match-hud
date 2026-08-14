@@ -46,6 +46,10 @@ export interface HudModuleDataMetric {
   readonly id: string;
   readonly labelKey: string;
   readonly value: string;
+  readonly suffix?: string;
+  readonly subtitle?: string;
+  readonly tone?: 'neutral' | 'success' | 'warning' | 'danger' | 'accent';
+  readonly trend?: 'up' | 'down' | 'neutral';
 }
 
 export interface HudModuleDataCapability {
@@ -187,21 +191,31 @@ const counterStrafingData: HudModuleDataCapability = {
       + ignored.notForeground
       + ignored.deadOrSpectating
       + ignored.emptyMagazine;
+    const assessmentRecords = counterStrafingRuntimeAssessmentSnapshot.value.records;
+    const shotRecords = counterStrafingRuntimeSnapshot.value.shotRecords;
+    const successRate = Math.round(counterStrafingRuntimeAssessmentSnapshot.value.successRate);
+    const stableRate = Math.round(counterStrafingRuntimeSnapshot.value.stableRate);
+
     return [
       {
         id: 'assessment',
         labelKey: 'home.metricAssessment',
-        value: String(counterStrafingRuntimeAssessmentSnapshot.value.records.length),
+        value: String(assessmentRecords.length),
+        subtitle: assessmentRecords.length > 0 ? `${successRate}%` : undefined,
+        tone: assessmentRecords.length === 0 ? 'neutral' : successRate >= 75 ? 'success' : successRate >= 50 ? 'warning' : 'danger',
       },
       {
         id: 'shooting',
         labelKey: 'home.metricShooting',
-        value: String(counterStrafingRuntimeSnapshot.value.shotRecords.length),
+        value: String(shotRecords.length),
+        subtitle: shotRecords.length > 0 ? `${stableRate}%` : undefined,
+        tone: shotRecords.length === 0 ? 'neutral' : stableRate >= 70 ? 'success' : stableRate >= 40 ? 'warning' : 'danger',
       },
       ...(filtered > 0 ? [{
         id: 'filtered',
         labelKey: 'home.metricFiltered',
         value: String(filtered),
+        tone: 'neutral' as const,
       }] : []),
     ];
   }),

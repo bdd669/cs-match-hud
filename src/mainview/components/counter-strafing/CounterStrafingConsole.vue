@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import {
   AppWindow,
+  Eraser,
   Monitor,
   Play,
   Power,
-  RotateCcw,
   Square,
 } from 'lucide-vue-next';
 import { computed } from 'vue';
@@ -35,16 +35,6 @@ const hasAnyRecords = computed(
     props.cs.assessmentSnapshot.value.records.length > 0 ||
     snapshot.value.shotRecords.length > 0,
 );
-
-const recordSessionSummary = computed(() => {
-  const assessmentCount = props.cs.assessmentSnapshot.value.records.length;
-  const shotCount = snapshot.value.shotRecords.length;
-  if (!assessmentCount && !shotCount) return null;
-  const parts: string[] = [];
-  if (assessmentCount) parts.push(l(`${assessmentCount} 次急停`, `${assessmentCount} counter-strafes`));
-  if (shotCount) parts.push(l(`${shotCount} 次开枪`, `${shotCount} shots`));
-  return l(`本次已记录 ${parts.join('、')}`, `Recorded ${parts.join(', ')} this session`);
-});
 
 async function toggleListening() {
   await props.cs.toggleListening();
@@ -87,16 +77,6 @@ async function toggleListening() {
                   : l('开启后实时记录急停与开枪稳定', 'Track counter-strafing and shooting stability')
               }}
             </p>
-            <div
-              class="grid transition-[grid-template-rows] duration-150 ease-out"
-              :class="recordSessionSummary && !snapshot.listening ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'"
-            >
-              <div class="min-h-0 overflow-hidden">
-                <p class="mt-1 text-[10px] font-medium leading-snug text-accent">
-                  {{ recordSessionSummary }}
-                </p>
-              </div>
-            </div>
           </div>
         </div>
 
@@ -108,7 +88,7 @@ async function toggleListening() {
             :disabled="busy"
             @click="cs.clearAllRecords()"
           >
-            <RotateCcw class="size-3.5 shrink-0" aria-hidden="true" />
+            <Eraser class="size-3.5 shrink-0" aria-hidden="true" />
             {{ l('清空数据', 'Clear data') }}
           </button>
 

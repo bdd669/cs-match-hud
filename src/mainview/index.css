@@ -50,21 +50,26 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
+/* WebView can surface its native focus outline after gameplay key input. */
+:focus {
+  outline: none;
+}
+
 .hud-module-card {
   box-shadow:
-    0 0 0 1px rgb(0 0 0 / 0.06),
-    0 1px 2px -1px rgb(0 0 0 / 0.06),
-    0 2px 4px rgb(0 0 0 / 0.04);
-  transition-property: box-shadow;
+    0 0 0 1px rgb(0 0 0 / 0.05),
+    0 1px 2px -1px rgb(0 0 0 / 0.05),
+    0 3px 8px rgb(0 0 0 / 0.03);
+  transition-property: transform, box-shadow;
   transition-duration: 180ms;
-  transition-timing-function: ease-out;
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .hud-module-card:hover {
   box-shadow:
-    0 0 0 1px rgb(0 0 0 / 0.08),
-    0 1px 2px -1px rgb(0 0 0 / 0.08),
-    0 6px 16px -6px rgb(0 0 0 / 0.12);
+    0 0 0 1px rgb(59 130 246 / 0.16),
+    0 2px 4px -1px rgb(0 0 0 / 0.06),
+    0 8px 20px -4px rgb(0 0 0 / 0.08);
 }
 
 .app-view-enter-active {
@@ -121,16 +126,6 @@ body {
     opacity: 1;
     transform: translateY(0);
     filter: blur(0);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .hud-module-card,
-  .app-view-enter-active,
-  .app-view-leave-active,
-  .workbench-enter {
-    animation: none;
-    transition-duration: 0ms;
   }
 }
 

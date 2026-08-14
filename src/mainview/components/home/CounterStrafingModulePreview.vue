@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { Eye, Radio } from 'lucide-vue-next';
+import { Eye, Keyboard } from 'lucide-vue-next';
 import {
   assessmentStdDevColor,
   assessmentSuccessRateColor,
@@ -53,14 +53,12 @@ const MAX_DIFF_MS = DEFAULT_COUNTER_STRAFING_SETTINGS.assessmentMaxDiffMs;
 const { t } = useI18n();
 const stageRef = ref<HTMLElement | null>(null);
 const cardVisible = ref(true);
-const reducedMotion = ref(false);
 const sampleIndex = ref(18);
 const frozenSnapshot = ref<CounterStrafingSnapshot | null>(null);
 const frozenAssessmentSnapshot = ref<CounterStrafingAssessmentSnapshot | null>(null);
 const mapBackgroundUrl = MAP_BACKGROUNDS[Math.floor(Math.random() * MAP_BACKGROUNDS.length)];
 let sampleTimer: ReturnType<typeof window.setInterval> | null = null;
 let visibilityObserver: IntersectionObserver | null = null;
-let motionQuery: MediaQueryList | null = null;
 
 function createAssessmentRecord(diffMs: number, index: number): CounterStrafingAssessmentRecord {
   const normalizedDiffMs = Math.round(
@@ -187,8 +185,9 @@ const stableRate = computed(() =>
   useDemoData.value ? demoStableRate : Math.round(sourceSnapshot.value.stableRate),
 );
 const latestAssessment = computed(() => assessmentRecords.value.at(-1) ?? null);
-
-const stateLabel = computed(() => t(`home.previewState.${props.mode}`));
+const previewSourceLabel = computed(() =>
+  t(useDemoData.value ? 'home.previewDemo' : 'home.previewLabel'),
+);
 
 function appendDemoSample() {
   const index = sampleIndex.value;
@@ -208,13 +207,8 @@ function syncDemoTimer() {
     window.clearInterval(sampleTimer);
     sampleTimer = null;
   }
-  if (props.mode !== 'demo' || !cardVisible.value || reducedMotion.value) return;
+  if (props.mode !== 'demo' || !cardVisible.value) return;
   sampleTimer = window.setInterval(appendDemoSample, 1_400);
-}
-
-function syncMotionPreference(event?: MediaQueryListEvent) {
-  reducedMotion.value = event?.matches ?? motionQuery?.matches ?? false;
-  syncDemoTimer();
 }
 
 watch(
@@ -240,9 +234,7 @@ watch(
 watch(cardVisible, syncDemoTimer);
 
 onMounted(() => {
-  motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
-  syncMotionPreference();
-  motionQuery.addEventListener('change', syncMotionPreference);
+  syncDemoTimer();
   if ('IntersectionObserver' in window && stageRef.value) {
     visibilityObserver = new IntersectionObserver(([entry]) => {
       cardVisible.value = entry?.isIntersecting ?? true;
@@ -254,7 +246,6 @@ onMounted(() => {
 onUnmounted(() => {
   if (sampleTimer != null) window.clearInterval(sampleTimer);
   visibilityObserver?.disconnect();
-  motionQuery?.removeEventListener('change', syncMotionPreference);
 });
 </script>
 
@@ -263,11 +254,16 @@ onUnmounted(() => {
     <img
       :src="mapBackgroundUrl"
       alt=""
-      class="pointer-events-none absolute inset-0 h-full w-full scale-[1.06] object-cover blur-[3px] outline outline-1 -outline-offset-1 outline-black/10"
+      class="pointer-events-none absolute inset-0 h-full w-full scale-[1.06] object-cover blur-[3px] outline-1 -outline-offset-1 outline-black/10"
       draggable="false"
       decoding="async"
     />
     <div class="pointer-events-none absolute inset-0 bg-black/24" aria-hidden="true" />
+    <span
+      class="pointer-events-none absolute right-2 top-2 z-20 whitespace-nowrap rounded bg-black/45 px-1.5 py-1 text-[9px] font-semibold leading-none text-white/78 shadow-[inset_0_0_0_1px_rgb(255_255_255/0.12)] backdrop-blur-sm"
+    >
+      {{ previewSourceLabel }}
+    </span>
 
     <div class="relative z-1 h-full w-full min-h-0 min-w-0 overflow-hidden p-2.5">
       <div class="relative h-full w-full min-h-0 min-w-0 overflow-hidden">
@@ -278,7 +274,7 @@ onUnmounted(() => {
             class="absolute inset-0 flex min-h-0 min-w-0 flex-col items-center justify-center overflow-hidden px-2 text-center text-white"
           >
             <div class="flex size-9 shrink-0 items-center justify-center rounded-full bg-white/10 shadow-[inset_0_0_0_1px_rgb(255_255_255/0.13)]">
-              <Radio class="size-4 text-white/80" aria-hidden="true" />
+              <Keyboard class="size-4 text-white/80" aria-hidden="true" />
             </div>
             <p class="mt-3 max-w-full text-pretty text-[12px] font-semibold">{{ t('home.previewWaitingTitle') }}</p>
             <p class="mt-1 max-w-full text-pretty text-[10px] leading-4 text-white/64">{{ t('home.previewWaitingDescription') }}</p>
@@ -358,7 +354,7 @@ onUnmounted(() => {
                   :records="shotRecords"
                   :max-points="18"
                   :height="54"
-                  :width="400"
+                  :width="320"
                   ghost
                   compact
                   :show-stable-bars="sourceSnapshot.hudShowStableBars"
@@ -372,17 +368,6 @@ onUnmounted(() => {
         </Transition>
       </div>
 
-      <Transition name="preview-overlay">
-        <div
-          v-if="mode === 'starting' || mode === 'stopping'"
-          class="absolute inset-0 z-20 flex items-center justify-center bg-black/18 backdrop-blur-[1px]"
-          role="status"
-        >
-          <span class="rounded-full bg-black/45 px-3 py-1.5 text-[10px] font-semibold text-white shadow-[0_0_0_1px_rgb(255_255_255/0.12)]">
-            {{ stateLabel }}
-          </span>
-        </div>
-      </Transition>
     </div>
   </div>
 </template>
@@ -440,25 +425,13 @@ onUnmounted(() => {
 }
 
 .preview-state-enter-active,
-.preview-state-leave-active,
-.preview-overlay-enter-active,
-.preview-overlay-leave-active {
+.preview-state-leave-active {
   transition: opacity 160ms ease-out;
 }
 
 .preview-state-enter-from,
-.preview-state-leave-to,
-.preview-overlay-enter-from,
-.preview-overlay-leave-to {
+.preview-state-leave-to {
   opacity: 0;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .preview-state-enter-active,
-  .preview-state-leave-active,
-  .preview-overlay-enter-active,
-  .preview-overlay-leave-active {
-    transition-duration: 0ms;
-  }
-}
 </style>

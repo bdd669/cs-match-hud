@@ -10,6 +10,7 @@ describe('resolveHudModuleStatus', () => {
     expect(HUD_MODULES[0]?.preview).toBeDefined();
     expect(HUD_MODULES[0]?.data).toBeDefined();
     expect(HUD_MODULES[0]?.supportedHosts).toEqual(['desktopOverlay', 'gameBarWidget']);
+    expect(HUD_MODULES[0]?.data?.metrics.value.length).toBeGreaterThan(0);
   });
 
   it('requires display setup before the first start', () => {
