@@ -140,7 +140,7 @@ namespace CSMatchHudWidget
                         else
                         {
                             await RunOnUiThreadAsync(() =>
-                                SetLinkState(WidgetLinkState.Reconnecting, L("正在自动重新连接…", "Reconnecting automatically…")));
+                                SetLinkState(WidgetLinkState.Reconnecting, L("请运行 CS 对局 HUD", "Please run CS Match HUD")));
                         }
                     }
 
@@ -922,7 +922,7 @@ namespace CSMatchHudWidget
                     return;
                 case WidgetLinkState.Reconnecting:
                     StatusText.Text = L("正在自动重连…", "Reconnecting automatically…");
-                    StatusHintText.Text = hint ?? L("正在自动尝试其他本机端口", "Automatically trying other local ports");
+                    StatusHintText.Text = hint ?? L("请运行 CS 对局 HUD", "Please run CS Match HUD");
                     StatusOverlay.Visibility = Visibility.Visible;
                     return;
                 default:
