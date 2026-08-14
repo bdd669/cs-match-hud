@@ -400,6 +400,12 @@ fn decision_from_shared(
         };
     }
 
+    // CS2 cannot send GSI data until it reloads the newly written CFG. Keep the
+    // input-based recorder usable during that restart window.
+    if shared.restart_required && !is_fresh(shared.last_received) {
+        return GsiDecision::basic();
+    }
+
     if !is_fresh(shared.last_received) {
         if let Some(context) = shared.context.as_ref() {
             let reason = if is_dead_or_spectating(context) {
@@ -1084,6 +1090,19 @@ mod tests {
         let decision = decision_from_shared(&shared, true, Some(true));
         assert!(!decision.allowed);
         assert_eq!(decision.reason, Some(GsiIgnoreReason::InvalidContext));
+    }
+
+    #[test]
+    fn pending_cs2_restart_uses_basic_fallback() {
+        let shared = SharedState {
+            enabled: true,
+            configured: true,
+            restart_required: true,
+            ..Default::default()
+        };
+        let decision = decision_from_shared(&shared, true, Some(true));
+        assert!(decision.allowed);
+        assert_eq!(decision.mode, SampleContextMode::Basic);
     }
 
     #[test]
