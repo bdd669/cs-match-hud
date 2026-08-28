@@ -13,9 +13,12 @@ description: CS 对局 HUD 的主程序与 Game Bar Widget 发布流程，覆盖
 | 版本命令 | `version:*` | `widget:version:*` |
 | 本地产物 | `release/cs-match-hud.exe` | `release/gamebar-widget/CSMatchHudGameBarWidget-A.B.C.zip` |
 | Lunaris project | `cs-match-hud` | `cs-match-hud-widget` |
+| 更新通道 | `latest.json`（随 exe 上传） | `latest.json`（随 zip 上传，独立版本） |
 | GitHub tag | `vX.Y.Z` | 随主程序 Release，不单独建 tag |
 
 仓库为 `qianjiachun/cs-match-hud`。主程序和 Widget 版本相互独立，但每个 GitHub Release 必须同时附带当前 EXE 与当前 Widget ZIP。
+
+自动更新检测并行读取 GitHub Releases API 与对应 CDN `latest.json`。主程序 exe 与 Widget zip 仍从各自 Lunaris 项目下载。`release:lunaris` / `release:widget` 会同时上传二进制与清单，日常发版无需额外操作。
 
 ## 版本门禁
 
@@ -36,11 +39,11 @@ description: CS 对局 HUD 的主程序与 Game Bar Widget 发布流程，覆盖
 
 - `npm run build`：只构建并复制主程序 EXE，不上传、不构建 Widget。
 - `npm run build:release`：只构建主程序 EXE，并上传到主程序 Lunaris 项目。
-- `npm run release:lunaris`：复用现有 EXE，只上传主程序 Lunaris，不重新构建。
+- `npm run release:lunaris`：复用现有 EXE，上传主程序 exe 与 `latest.json`，不重新构建。
 - `npm run build:widget`：单独构建并打包 Widget ZIP，不上传主程序。
 - `npm run widget:ensure-zip`：Widget 未变化时确保当前版本 ZIP 存在；不能替代有源码变化时的 `build:widget`。
-- `npm run release:widget`：验证并上传现有 Widget ZIP 到 Widget Lunaris 项目。
-- `npm run release:status`：读取当前两个版本，检查发布进度并返回 `nextStep`。
+- `npm run release:widget`：验证并上传现有 Widget ZIP 与 Widget `latest.json` 到 Widget Lunaris 项目。
+- `npm run release:status`：读取当前两个版本，检查发布进度并返回 `nextStep`（含两份 `latest.json`）。
 
 README 使用固定 latest 下载地址。发版时只检查链接是否仍指向本仓库和 `cs-match-hud` Lunaris 项目；链接正确时不要为发版制造无意义的 README 改动。
 
@@ -88,8 +91,8 @@ npm run release:status
 | `widget-version` | 使用已确认版本执行 `widget:version:set` 和 `widget:version:verify` |
 | `build` | 确认质量门禁通过后执行 `npm run build:release` |
 | `widget-ensure` | Widget 有变更时执行 `build:widget`，否则执行 `widget:ensure-zip` |
-| `lunaris` | 只执行 `npm run release:lunaris`，不得重新构建 |
-| `widget-lunaris` | 只执行 `npm run release:widget`，不得重建主程序 |
+| `lunaris` | 只执行 `npm run release:lunaris`，不得重新构建。上传前若有中文发布说明，写入 `release/notes.md`（不提交），供主程序 `latest.json` 与 GitHub Release 复用。 |
+| `widget-lunaris` | 只执行 `npm run release:widget`，不得重建主程序。会同时上传 Widget zip 与 Widget `latest.json`。 |
 | `commit` | 按 `git-commit` skill 创建 `release: vX.Y.Z` 提交 |
 | `push` | 推送当前发布提交及 tag 所需历史 |
 | `github-release` | 创建或补齐 Release，附 EXE 和当前 Widget ZIP |
@@ -109,8 +112,8 @@ release/gamebar-widget/CSMatchHudGameBarWidget-A.B.C.zip
 ```
 
 - 若 Release 已存在但附件不完整，上传或替换正确附件，不重建 tag。
-- Release notes 使用中文，只描述用户可感知的 HUD 功能、修复和体验变化，例如 HUD 工作台、急停数据、悬浮 HUD、显示模式或 Game Bar 小组件。
+- Release notes 使用中文，只描述用户可感知的 HUD 功能、修复和体验变化，例如 HUD 工作台、急停数据、悬浮 HUD、显示模式或 Game Bar 小组件。优先复用 `release/notes.md`。
 - 排除调试工具、Mock、日志增强、内部重构、脚本、skill、`.cursor` 配置和其他纯开发内容。
-- 发布后校验 GitHub 两个附件、两个 Lunaris 项目版本与 SHA-256，并再次检查 `release:status`。
+- 发布后校验 GitHub 两个附件、两个 Lunaris 项目版本与 SHA-256、两份 `latest.json`，并再次检查 `release:status`。
 
 任一步骤失败时停止后续步骤，保留当前产物和状态，报告失败位置与可重试的 `nextStep`，不要从头重跑。

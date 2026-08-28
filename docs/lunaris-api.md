@@ -482,16 +482,24 @@ POST /quota-request
 
 1. `POST /projects/{slug}/versions` — 创建版本 tag（如 `2.1.0`）
 2. `POST /upload/initiate` → `PUT /upload/part` × N → `POST /upload/complete` — 上传 `cs-match-hud.exe`
-3. `POST /projects/{slug}/versions/{tag}/set-latest` — 标记为最新
+3. 同上传流程写入公开 `latest.json`（含 `version`、`sha256`、可选 `releaseNotes` / `releases`）
+4. `POST /projects/{slug}/versions/{tag}/set-latest` — 标记为最新
+
+Widget 走独立 Lunaris 项目 `cs-match-hud-widget`：上传 `CSMatchHudGameBarWidget-A.B.C.zip` 的同时上传一份独立的 `latest.json`（`version` / `fileName` / `sha256`）。不要把 Widget 清单塞进主程序 `latest.json`，也不要把 `latest.json` 打进 Widget zip。
+
+若存在 `release/notes.md`，其内容写入主程序 `latest.json` 的 `releaseNotes`。GitHub Release 应复用同一份说明。`release/` 目录不进 git。
 
 **必须在创建 GitHub Release 之前完成 Lunaris 上传**，确保用户收到更新提示时 CDN 已可用。
 
 ### 客户端自动更新
 
-1. 检测 GitHub Release 或 Lunaris 版本 tag 是否有新版本
-2. 从 CDN 下载：`https://cdn.lunaris.win/{username}/{project}/cs-match-hud.exe?v={tag}&download`
-3. 读取响应头 `X-Checksum-SHA256` 与本地计算值比对
-4. 校验通过后替换可执行文件并重启应用
+1. 主程序并行请求 GitHub `releases/latest` 与 CDN `https://cdn.lunaris.win/qianjiachun/cs-match-hud/latest.json?download`（各约 8s 超时）
+2. Widget 并行请求 GitHub Release 附件名与 CDN `https://cdn.lunaris.win/qianjiachun/cs-match-hud-widget/latest.json?download`
+3. 任一成功即可；两边都成功时取更高版本
+4. 从 CDN 下载对应 exe / zip，读取 `X-Checksum-SHA256`（及清单 `sha256`）校验
+5. 校验通过后替换可执行文件并重启，或按现有流程安装 Widget
+
+设置页更新日志同样合并 GitHub 列表与主程序 `latest.json` 的 `releases`。客户端不调用 Lunaris 管理 API，也不携带 API Key。
 
 ---
 

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { loadEnvFile, root } from './load-env.mjs';
@@ -13,6 +13,7 @@ import {
 const BASE_URL = 'https://lunaris.win/api/v1';
 const PROJECT_SLUG = 'cs-match-hud-widget';
 const LUNARIS_USERNAME = 'qianjiachun';
+const MANIFEST_FILE_NAME = 'latest.json';
 const WIDGET_RELEASE_DIR = join(root, 'release', 'gamebar-widget');
 const WIDGET_VERIFY_SCRIPT = join(root, 'gamebar-widget', 'verify-release.ps1');
 
@@ -232,6 +233,17 @@ async function main() {
   await ensureVersion(versionTag);
   const { sha256 } = await uploadFile(zipPath, versionTag, zipName);
 
+  const manifest = {
+    schemaVersion: 1,
+    version: versionTag,
+    fileName: zipName,
+    sha256,
+    publishedAt: new Date().toISOString(),
+  };
+  const manifestPath = join(WIDGET_RELEASE_DIR, MANIFEST_FILE_NAME);
+  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+  await uploadFile(manifestPath, versionTag, MANIFEST_FILE_NAME);
+
   await lunarisRequest(`/projects/${PROJECT_SLUG}/versions/${versionTag}/set-latest`, {
     method: 'POST',
   });
@@ -239,6 +251,7 @@ async function main() {
   const downloadUrl = `https://cdn.lunaris.win/${LUNARIS_USERNAME}/${PROJECT_SLUG}/${zipName}?download&v=${versionTag}&sha=${sha256.slice(0, 12)}`;
   await verifyPublishedArtifact(downloadUrl, sha256);
   console.log(`Widget CDN: ${downloadUrl}`);
+  console.log(`Widget 更新通道: https://cdn.lunaris.win/${LUNARIS_USERNAME}/${PROJECT_SLUG}/${MANIFEST_FILE_NAME}?download`);
   console.log('Widget Lunaris 上传成功。');
 }
 

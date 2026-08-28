@@ -14,6 +14,8 @@ const APP_FILE_NAME = 'cs-match-hud.exe';
 const WIDGET_ZIP_PREFIX = 'CSMatchHudGameBarWidget-';
 const EXE_CDN_BASE = `https://cdn.lunaris.win/${LUNARIS_USERNAME}/cs-match-hud/${APP_FILE_NAME}`;
 const WIDGET_CDN_BASE = `https://cdn.lunaris.win/${LUNARIS_USERNAME}/cs-match-hud-widget`;
+const APP_MANIFEST_CDN_URL = `https://cdn.lunaris.win/${LUNARIS_USERNAME}/cs-match-hud/latest.json?download`;
+const WIDGET_MANIFEST_CDN_URL = `https://cdn.lunaris.win/${LUNARIS_USERNAME}/cs-match-hud-widget/latest.json?download`;
 const WIDGET_RELEASE_DIR = join(root, 'release', 'gamebar-widget');
 
 function readPackageVersion() {
@@ -59,6 +61,31 @@ async function checkLunarisCdn(versionTag, localSha256) {
       };
     }
     return { ready: true, url, remoteSha };
+  } catch (error) {
+    return {
+      ready: false,
+      reason: error instanceof Error ? error.message : String(error),
+      url,
+    };
+  }
+}
+
+async function checkLatestManifest(url, expectedVersion, expectedFileName) {
+  try {
+    const response = await fetch(url, { headers: { 'Cache-Control': 'no-cache' } });
+    if (!response.ok) return { ready: false, reason: `清单 HTTP ${response.status}`, url };
+    const payload = await response.json();
+    const remoteVersion = normalizeVersion(payload?.version || '');
+    if (remoteVersion !== expectedVersion) {
+      return { ready: false, reason: `清单版本为 ${remoteVersion || '未知'}，期望 ${expectedVersion}`, url };
+    }
+    if (expectedFileName) {
+      const remoteName = String(payload?.fileName || '').trim();
+      if (remoteName && remoteName !== expectedFileName) {
+        return { ready: false, reason: `清单文件名为 ${remoteName}，期望 ${expectedFileName}`, url };
+      }
+    }
+    return { ready: true, url, version: remoteVersion, fileName: payload?.fileName || null };
   } catch (error) {
     return {
       ready: false,
@@ -169,6 +196,7 @@ async function main() {
   }
 
   const lunaris = await checkLunarisCdn(version, localSha256);
+  const latestManifest = await checkLatestManifest(APP_MANIFEST_CDN_URL, version);
 
   let widgetZip = findWidgetZip(widgetVersion);
   let widgetLocalSha256 = null;
@@ -183,9 +211,15 @@ async function main() {
     widgetLocalSha256 = await sha256File(widgetZip.zipPath);
   }
 
+  const expectedWidgetZipName = buildWidgetZipName(widgetVersion);
   const widgetLunaris = widgetZip
     ? await checkWidgetCdn(widgetVersion, widgetLocalSha256)
     : { ready: false, reason: '本地未找到 Widget zip', url: null };
+  const widgetLatestManifest = await checkLatestManifest(
+    WIDGET_MANIFEST_CDN_URL,
+    widgetVersion,
+    expectedWidgetZipName,
+  );
 
   let versionVerifyOk = false;
   try {
@@ -216,7 +250,6 @@ async function main() {
     unpushedCommits = 0;
   }
 
-  const expectedWidgetZipName = buildWidgetZipName(widgetVersion);
   const githubRelease = checkGithubReleaseAssets(tag, expectedWidgetZipName);
 
   const steps = {
@@ -225,8 +258,8 @@ async function main() {
     widgetVersionVerify: widgetVersionVerifyOk,
     buildDone: exeExists && exeSize > 0,
     widgetBuildDone: Boolean(widgetZip && widgetZipSize > 0),
-    lunarisUploaded: lunaris.ready,
-    widgetLunarisUploaded: widgetLunaris.ready,
+    lunarisUploaded: lunaris.ready && latestManifest.ready,
+    widgetLunarisUploaded: widgetLunaris.ready && widgetLatestManifest.ready,
     committed: hasReleaseCommit && workingTreeClean,
     pushed: unpushedCommits === 0 && hasReleaseCommit,
     githubRelease: githubRelease.ready,
@@ -284,7 +317,9 @@ async function main() {
         }
       : null,
     lunaris,
+    latestManifest,
     widgetLunaris,
+    widgetLatestManifest,
     githubRelease,
     git: {
       hasReleaseCommit,
