@@ -26,6 +26,7 @@ gamebar-widget/.build/
 gamebar-widget/**/bin/
 gamebar-widget/**/obj/
 gamebar-widget/**/AppPackages/
+gamebar-widget/**/BundleArtifacts/
 gamebar-widget/**/*.appx
 gamebar-widget/**/*.appxupload
 gamebar-widget/dist/
