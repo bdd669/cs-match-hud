@@ -49,11 +49,22 @@ namespace CSMatchHudWidget
             var rootFrame = new Frame();
             rootFrame.NavigationFailed += OnNavigationFailed;
             Window.Current.Content = rootFrame;
-
-            _widget = new XboxGameBarWidget(widgetArgs, Window.Current.CoreWindow, rootFrame);
-            rootFrame.Navigate(typeof(WidgetPage));
-            Window.Current.Closed += OnWidgetWindowClosed;
-            Window.Current.Activate();
+            try
+            {
+                _widget = new XboxGameBarWidget(widgetArgs, Window.Current.CoreWindow, rootFrame);
+                if (!rootFrame.Navigate(typeof(WidgetPage), _widget))
+                {
+                    ShowDiagnostic(rootFrame, "CS Match HUD Widget could not open its display. Reopen it from Game Bar.");
+                }
+                Window.Current.Closed += OnWidgetWindowClosed;
+                Window.Current.Activate();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[CSMatchHudWidget] activation failed: {ex}");
+                ShowDiagnostic(rootFrame, "CS Match HUD Widget could not start. Reopen it from Game Bar.");
+                Window.Current.Activate();
+            }
         }
 
         private void OnWidgetWindowClosed(object sender, Windows.UI.Core.CoreWindowEventArgs e)
@@ -64,7 +75,33 @@ namespace CSMatchHudWidget
 
         private void OnNavigationFailed(object sender, NavigationFailedEventArgs e)
         {
-            throw new Exception("Failed to load Page " + e.SourcePageType.FullName);
+            e.Handled = true;
+            var frame = sender as Frame;
+            if (frame != null)
+            {
+                ShowDiagnostic(frame, "CS Match HUD Widget could not load. Reopen it from Game Bar.");
+            }
+        }
+
+        private static void ShowDiagnostic(Frame frame, string message)
+        {
+            frame.Content = new Grid
+            {
+                Background = new Windows.UI.Xaml.Media.SolidColorBrush(
+                    Windows.UI.Color.FromArgb(0xCC, 0x0F, 0x17, 0x2A)),
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = message,
+                        Foreground = new Windows.UI.Xaml.Media.SolidColorBrush(Windows.UI.Colors.White),
+                        TextWrapping = TextWrapping.Wrap,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(24),
+                    },
+                },
+            };
         }
 
         private void OnSuspending(object sender, Windows.ApplicationModel.SuspendingEventArgs e)

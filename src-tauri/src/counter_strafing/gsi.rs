@@ -1,14 +1,17 @@
+use crate::counter_strafing::input_analysis::{AmmoDropObservation, InputAnalysisContext};
 use crate::counter_strafing::settings::{load_gsi_metadata, save_gsi_metadata, GsiMetadata};
+use crate::counter_strafing::thread_join::join_with_timeout;
 use crate::counter_strafing::types::{
     GsiConnectionState, GsiIgnoredCounts, GsiStatus, SampleContextMode,
 };
+use crate::counter_strafing::win_input;
 use serde_json::Value;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
@@ -21,6 +24,7 @@ const PORT_END: u16 = 31999;
 const MAX_BODY_SIZE: usize = 64 * 1024;
 const STALE_AFTER: Duration = Duration::from_secs(3);
 const AMMO_CONFIRM_WINDOW: Duration = Duration::from_millis(300);
+const FOREGROUND_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GsiIgnoreReason {
@@ -82,6 +86,10 @@ struct SharedState {
     last_received: Option<Instant>,
     context: Option<GameContext>,
     last_ammo_drop: Option<(Instant, String, bool)>,
+    last_gsi_qpc: Option<f64>,
+    ammo_drop_seq: u64,
+    pending_ammo_drops: Vec<AmmoDropObservation>,
+    foreground_cache: Option<(Instant, Option<bool>)>,
     ignored: GsiIgnoredCounts,
 }
 
@@ -111,28 +119,293 @@ impl Drop for GsiServer {
 
 pub struct GsiService {
     shared: Arc<Mutex<SharedState>>,
+    filter_enabled: Arc<AtomicBool>,
     server: Option<GsiServer>,
+}
+
+#[derive(Clone)]
+pub struct GsiInputReader {
+    shared: Arc<Mutex<SharedState>>,
+    filter_enabled: Arc<AtomicBool>,
+}
+
+impl Default for GsiInputReader {
+    fn default() -> Self {
+        Self {
+            shared: Arc::new(Mutex::new(SharedState::default())),
+            filter_enabled: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+impl GsiInputReader {
+    pub fn set_filter_enabled(&self, enabled: bool) {
+        self.filter_enabled.store(enabled, Ordering::Release);
+    }
+
+    pub fn status(&self) -> GsiStatus {
+        let enabled = self.filter_enabled.load(Ordering::Acquire);
+        let mut status = self
+            .shared
+            .lock()
+            .map(|shared| status_from_shared(&shared))
+            .unwrap_or_else(|_| GsiStatus {
+                enabled: true,
+                connection_state: GsiConnectionState::Error,
+                message: Some("GSI 状态不可用".to_string()),
+                ..Default::default()
+            });
+        if !enabled {
+            status.enabled = false;
+            status.connection_state = GsiConnectionState::Disabled;
+        }
+        status
+    }
+
+    pub fn decision(&self, shooting: bool) -> GsiDecision {
+        if !self.filter_enabled.load(Ordering::Acquire) {
+            return GsiDecision::basic();
+        }
+        let Ok(mut shared) = self.shared.lock() else {
+            return GsiDecision::basic();
+        };
+        if !self.filter_enabled.load(Ordering::Acquire) {
+            return GsiDecision::basic();
+        }
+        let foreground = cached_cs2_foreground(&mut shared);
+        decision_from_shared(&shared, shooting, foreground)
+    }
+
+    pub fn record_ignored(&self, reason: GsiIgnoreReason) {
+        if let Ok(mut shared) = self.shared.lock() {
+            match reason {
+                GsiIgnoreReason::NonFirearm => shared.ignored.non_firearm += 1,
+                GsiIgnoreReason::InvalidContext => shared.ignored.invalid_context += 1,
+                GsiIgnoreReason::NotForeground => shared.ignored.not_foreground += 1,
+                GsiIgnoreReason::DeadOrSpectating => shared.ignored.dead_or_spectating += 1,
+                GsiIgnoreReason::EmptyMagazine => shared.ignored.empty_magazine += 1,
+            }
+        }
+    }
+
+    pub fn drain_ammo_drops(&self) -> Vec<AmmoDropObservation> {
+        let Ok(mut shared) = self.shared.lock() else {
+            return Vec::new();
+        };
+        std::mem::take(&mut shared.pending_ammo_drops)
+    }
+
+    pub fn claim_shot_confirmation(&self, weapon_name: &str) {
+        let Ok(mut shared) = self.shared.lock() else {
+            return;
+        };
+        if let Some((when, name, claimed)) = shared.last_ammo_drop.as_mut() {
+            if !*claimed && when.elapsed() <= AMMO_CONFIRM_WINDOW && name == weapon_name {
+                *claimed = true;
+            }
+        }
+    }
+
+    pub fn clear_ignored(&self) {
+        if let Ok(mut shared) = self.shared.lock() {
+            shared.ignored = GsiIgnoredCounts::default();
+        }
+    }
+
+    pub fn input_analysis_context(&self) -> InputAnalysisContext {
+        if !self.filter_enabled.load(Ordering::Acquire) {
+            return InputAnalysisContext {
+                allowed: true,
+                recoil_allowed: true,
+                input_only: true,
+            };
+        }
+        let Ok(mut shared) = self.shared.lock() else {
+            return InputAnalysisContext {
+                allowed: true,
+                recoil_allowed: true,
+                input_only: true,
+            };
+        };
+        if !self.filter_enabled.load(Ordering::Acquire) {
+            return InputAnalysisContext {
+                allowed: true,
+                recoil_allowed: true,
+                input_only: true,
+            };
+        }
+        let foreground = cached_cs2_foreground(&mut shared);
+        let decision = decision_from_shared(&shared, false, foreground);
+        let recoil_decision = decision_from_shared(&shared, true, foreground);
+        InputAnalysisContext {
+            allowed: decision.allowed,
+            recoil_allowed: recoil_decision.allowed,
+            input_only: decision.mode == SampleContextMode::Basic,
+        }
+    }
+}
+
+enum GsiSupervisorCommand {
+    SetEnabled {
+        app: AppHandle,
+        enabled: bool,
+    },
+    Install {
+        app: AppHandle,
+        cs2_path: Option<String>,
+        reply: mpsc::SyncSender<Result<GsiStatus, String>>,
+    },
+    InstallAsync {
+        app: AppHandle,
+        cs2_path: Option<String>,
+    },
+    Remove {
+        app: AppHandle,
+        reply: mpsc::SyncSender<Result<GsiStatus, String>>,
+    },
+    Shutdown {
+        reply: mpsc::SyncSender<()>,
+    },
+}
+
+pub struct GsiSupervisor {
+    sender: crossbeam_channel::Sender<GsiSupervisorCommand>,
+    reader: GsiInputReader,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Default for GsiSupervisor {
+    fn default() -> Self {
+        let service = GsiService::default();
+        let reader = service.input_reader();
+        let (sender, receiver) = crossbeam_channel::unbounded();
+        let worker = thread::Builder::new()
+            .name("gsi-supervisor".to_string())
+            .spawn(move || run_gsi_supervisor(service, receiver))
+            .expect("failed to start GSI supervisor");
+        Self {
+            sender,
+            reader,
+            worker: Mutex::new(Some(worker)),
+        }
+    }
+}
+
+impl GsiSupervisor {
+    pub fn reader(&self) -> GsiInputReader {
+        self.reader.clone()
+    }
+
+    pub fn set_enabled(&self, app: &AppHandle, enabled: bool) {
+        self.reader.set_filter_enabled(enabled);
+        let _ = self.sender.send(GsiSupervisorCommand::SetEnabled {
+            app: app.clone(),
+            enabled,
+        });
+    }
+
+    pub fn install_async(&self, app: &AppHandle, cs2_path: Option<String>) {
+        let _ = self.sender.send(GsiSupervisorCommand::InstallAsync {
+            app: app.clone(),
+            cs2_path,
+        });
+    }
+
+    pub fn install_or_repair(
+        &self,
+        app: &AppHandle,
+        cs2_path: Option<String>,
+    ) -> Result<GsiStatus, String> {
+        let (reply, result) = mpsc::sync_channel(1);
+        self.sender
+            .send(GsiSupervisorCommand::Install {
+                app: app.clone(),
+                cs2_path,
+                reply,
+            })
+            .map_err(|_| "GSI supervisor is unavailable".to_string())?;
+        result
+            .recv()
+            .map_err(|_| "GSI supervisor stopped before installation completed".to_string())?
+    }
+
+    pub fn remove_config(&self, app: &AppHandle) -> Result<GsiStatus, String> {
+        let (reply, result) = mpsc::sync_channel(1);
+        self.sender
+            .send(GsiSupervisorCommand::Remove {
+                app: app.clone(),
+                reply,
+            })
+            .map_err(|_| "GSI supervisor is unavailable".to_string())?;
+        result
+            .recv()
+            .map_err(|_| "GSI supervisor stopped before removal completed".to_string())?
+    }
+
+    pub fn shutdown(&self) {
+        let (reply, result) = mpsc::sync_channel(1);
+        if self
+            .sender
+            .send(GsiSupervisorCommand::Shutdown { reply })
+            .is_ok()
+        {
+            let _ = result.recv_timeout(Duration::from_secs(2));
+        }
+        if let Ok(mut worker) = self.worker.lock() {
+            if let Some(worker) = worker.take() {
+                let _ = join_with_timeout(worker, Duration::from_millis(400));
+            }
+        }
+    }
+}
+
+fn run_gsi_supervisor(
+    mut service: GsiService,
+    receiver: crossbeam_channel::Receiver<GsiSupervisorCommand>,
+) {
+    while let Ok(command) = receiver.recv() {
+        match command {
+            GsiSupervisorCommand::SetEnabled { app, enabled } => {
+                let _ = service.set_enabled(&app, enabled);
+                if enabled && !service.status().configured {
+                    let _ = service.install_or_repair(&app, None);
+                }
+            }
+            GsiSupervisorCommand::Install {
+                app,
+                cs2_path,
+                reply,
+            } => {
+                let _ = reply.send(service.install_or_repair(&app, cs2_path.as_deref()));
+            }
+            GsiSupervisorCommand::InstallAsync { app, cs2_path } => {
+                let _ = service.install_or_repair(&app, cs2_path.as_deref());
+            }
+            GsiSupervisorCommand::Remove { app, reply } => {
+                let _ = reply.send(service.remove_config(&app));
+            }
+            GsiSupervisorCommand::Shutdown { reply } => {
+                service.shutdown();
+                let _ = reply.send(());
+                break;
+            }
+        }
+    }
 }
 
 impl Default for GsiService {
     fn default() -> Self {
         Self {
             shared: Arc::new(Mutex::new(SharedState::default())),
+            filter_enabled: Arc::new(AtomicBool::new(false)),
             server: None,
         }
     }
 }
 
 impl GsiService {
-    pub fn initialize(&mut self, app: &AppHandle, enabled: bool) {
-        if enabled {
-            let _ = self.enable_existing(app);
-        } else if let Ok(mut shared) = self.shared.lock() {
-            shared.enabled = false;
-        }
-    }
-
     pub fn set_enabled(&mut self, app: &AppHandle, enabled: bool) -> Result<(), String> {
+        self.filter_enabled.store(enabled, Ordering::Release);
         if enabled {
             self.enable_existing(app)
         } else {
@@ -151,6 +424,7 @@ impl GsiService {
         app: &AppHandle,
         cs2_path: Option<&str>,
     ) -> Result<GsiStatus, String> {
+        self.filter_enabled.store(true, Ordering::Release);
         let result = self.try_install_or_repair(app, cs2_path);
         if let Err(error) = &result {
             if let Ok(mut shared) = self.shared.lock() {
@@ -241,12 +515,6 @@ impl GsiService {
         self.stop_server();
     }
 
-    pub fn clear_ignored(&self) {
-        if let Ok(mut shared) = self.shared.lock() {
-            shared.ignored = GsiIgnoredCounts::default();
-        }
-    }
-
     pub fn status(&self) -> GsiStatus {
         self.shared
             .lock()
@@ -259,33 +527,10 @@ impl GsiService {
             })
     }
 
-    pub fn decision(&self, shooting: bool) -> GsiDecision {
-        let Ok(shared) = self.shared.lock() else {
-            return GsiDecision::basic();
-        };
-        decision_from_shared(&shared, shooting, is_cs2_foreground())
-    }
-
-    pub fn record_ignored(&self, reason: GsiIgnoreReason) {
-        if let Ok(mut shared) = self.shared.lock() {
-            match reason {
-                GsiIgnoreReason::NonFirearm => shared.ignored.non_firearm += 1,
-                GsiIgnoreReason::InvalidContext => shared.ignored.invalid_context += 1,
-                GsiIgnoreReason::NotForeground => shared.ignored.not_foreground += 1,
-                GsiIgnoreReason::DeadOrSpectating => shared.ignored.dead_or_spectating += 1,
-                GsiIgnoreReason::EmptyMagazine => shared.ignored.empty_magazine += 1,
-            }
-        }
-    }
-
-    pub fn claim_shot_confirmation(&self, weapon_name: &str) {
-        let Ok(mut shared) = self.shared.lock() else {
-            return;
-        };
-        if let Some((when, name, claimed)) = shared.last_ammo_drop.as_mut() {
-            if !*claimed && when.elapsed() <= AMMO_CONFIRM_WINDOW && name == weapon_name {
-                *claimed = true;
-            }
+    pub fn input_reader(&self) -> GsiInputReader {
+        GsiInputReader {
+            shared: self.shared.clone(),
+            filter_enabled: self.filter_enabled.clone(),
         }
     }
 
@@ -370,11 +615,23 @@ impl GsiService {
     }
 }
 
+fn cached_cs2_foreground(shared: &mut SharedState) -> Option<bool> {
+    if let Some((checked_at, result)) = shared.foreground_cache {
+        if checked_at.elapsed() < FOREGROUND_CHECK_INTERVAL {
+            return result;
+        }
+    }
+    let result = is_cs2_foreground();
+    shared.foreground_cache = Some((Instant::now(), result));
+    result
+}
+
 fn decision_from_shared(
     shared: &SharedState,
     shooting: bool,
     foreground: Option<bool>,
 ) -> GsiDecision {
+    // Disabling invalid-data filtering is an explicit opt-in to input-only capture outside CS2.
     if !shared.enabled {
         return GsiDecision::basic();
     }
@@ -382,7 +639,7 @@ fn decision_from_shared(
     // Foreground process detection remains available when GSI has not connected yet or
     // has gone stale. It prevents desktop input from becoming training data while still
     // allowing the normal basic-mode fallback when CS2 itself is in the foreground.
-    if foreground == Some(false) {
+    if foreground != Some(true) {
         return GsiDecision {
             mode: if is_fresh(shared.last_received) && shared.context.is_some() {
                 SampleContextMode::Enhanced
@@ -407,28 +664,7 @@ fn decision_from_shared(
     }
 
     if !is_fresh(shared.last_received) {
-        if let Some(context) = shared.context.as_ref() {
-            let reason = if is_dead_or_spectating(context) {
-                Some(GsiIgnoreReason::DeadOrSpectating)
-            } else if is_invalid_context(context) {
-                Some(GsiIgnoreReason::InvalidContext)
-            } else {
-                None
-            };
-            if let Some(reason) = reason {
-                return rejected_decision(SampleContextMode::Enhanced, context, reason);
-            }
-        } else if shared.configured && shared.error.is_none() {
-            // A configured listener that has not received its first payload cannot yet
-            // distinguish the lobby from live play. Wait for authoritative context.
-            return GsiDecision {
-                mode: SampleContextMode::Basic,
-                allowed: false,
-                reason: Some(GsiIgnoreReason::InvalidContext),
-                weapon_name: None,
-                shot_confirmed: false,
-            };
-        }
+        // Missing or stale GSI must not disable the input-only training mode.
         return GsiDecision::basic();
     }
     let Some(context) = shared.context.as_ref() else {
@@ -477,23 +713,6 @@ fn decision_from_shared(
         reason: None,
         weapon_name,
         shot_confirmed,
-    }
-}
-
-fn rejected_decision(
-    mode: SampleContextMode,
-    context: &GameContext,
-    reason: GsiIgnoreReason,
-) -> GsiDecision {
-    GsiDecision {
-        mode,
-        allowed: false,
-        reason: Some(reason),
-        weapon_name: context
-            .weapon
-            .as_ref()
-            .and_then(|weapon| weapon.name.clone()),
-        shot_confirmed: false,
     }
 }
 
@@ -658,6 +877,8 @@ fn update_context(shared: &Arc<Mutex<SharedState>>, context: GameContext) {
     let Ok(mut shared) = shared.lock() else {
         return;
     };
+    let now_qpc = win_input::qpc_secs();
+    let interval_start = shared.last_gsi_qpc.unwrap_or(now_qpc);
     if let (Some(previous), Some(current)) = (
         shared.context.as_ref().and_then(|ctx| ctx.weapon.as_ref()),
         context.weapon.as_ref(),
@@ -669,10 +890,23 @@ fn update_context(shared: &Arc<Mutex<SharedState>>, context: GameContext) {
                 .is_some_and(|(old, new)| new < old)
         {
             if let Some(name) = current.name.clone() {
+                let previous_ammo = previous.ammo_clip.unwrap_or(0);
+                let ammo = current.ammo_clip.unwrap_or(0);
+                shared.ammo_drop_seq = shared.ammo_drop_seq.saturating_add(1);
+                let seq = shared.ammo_drop_seq;
+                shared.pending_ammo_drops.push(AmmoDropObservation {
+                    seq,
+                    weapon_name: name.clone(),
+                    previous_ammo,
+                    ammo,
+                    interval_start_secs: interval_start,
+                    interval_end_secs: now_qpc,
+                });
                 shared.last_ammo_drop = Some((Instant::now(), name, false));
             }
         }
     }
+    shared.last_gsi_qpc = Some(now_qpc);
     shared.context = Some(context);
     shared.last_received = Some(Instant::now());
     shared.restart_required = false;
@@ -717,8 +951,9 @@ fn status_from_shared(shared: &SharedState) -> GsiStatus {
 }
 
 fn emit_status(app: &AppHandle, shared: &Arc<Mutex<SharedState>>) {
-    if let Ok(shared) = shared.lock() {
-        let _ = app.emit("counter-strafing-gsi-status", status_from_shared(&shared));
+    let status = shared.lock().ok().map(|shared| status_from_shared(&shared));
+    if let Some(status) = status {
+        let _ = app.emit("counter-strafing-gsi-status", status);
     }
 }
 
@@ -881,7 +1116,9 @@ fn is_cs2_foreground() -> Option<bool> {
         OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
         PROCESS_QUERY_LIMITED_INFORMATION,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
+    };
 
     unsafe {
         let window = GetForegroundWindow();
@@ -893,25 +1130,57 @@ fn is_cs2_foreground() -> Option<bool> {
         if pid == 0 {
             return None;
         }
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let mut buffer = [0u16; 32768];
-        let mut size = buffer.len() as u32;
-        let result = QueryFullProcessImageNameW(
-            process,
-            PROCESS_NAME_WIN32,
-            PWSTR(buffer.as_mut_ptr()),
-            &mut size,
-        );
-        let _ = CloseHandle(process);
-        result.ok()?;
-        let path = String::from_utf16_lossy(&buffer[..size as usize]);
-        Some(
-            Path::new(&path)
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.eq_ignore_ascii_case("cs2.exe")),
-        )
+        // GetWindowTextW sends WM_GETTEXT to same-process windows. Doing that from the
+        // input thread while a Tauri command is blocked on the UI thread deadlocks the app.
+        if pid == std::process::id() {
+            return Some(false);
+        }
+
+        let process_path = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+            .ok()
+            .and_then(|process| {
+                let mut buffer = [0u16; 32768];
+                let mut size = buffer.len() as u32;
+                let result = QueryFullProcessImageNameW(
+                    process,
+                    PROCESS_NAME_WIN32,
+                    PWSTR(buffer.as_mut_ptr()),
+                    &mut size,
+                );
+                let _ = CloseHandle(process);
+                result
+                    .is_ok()
+                    .then(|| String::from_utf16_lossy(&buffer[..size as usize]))
+            });
+        if let Some(process_path) = process_path.as_deref() {
+            return Some(is_cs2_window_identity(Some(process_path), ""));
+        }
+
+        // Some protected or elevated game processes reject even limited process queries.
+        // Cross-process GetWindowTextW reads a title cache and does not need our UI thread.
+        let mut title_buffer = [0u16; 256];
+        let title_len = GetWindowTextW(window, &mut title_buffer).max(0) as usize;
+        let title = String::from_utf16_lossy(&title_buffer[..title_len]);
+        if title.trim().is_empty() {
+            return None;
+        }
+        Some(is_cs2_window_identity(None, &title))
     }
+}
+
+fn is_cs2_window_identity(process_path: Option<&str>, window_title: &str) -> bool {
+    let executable_matches = process_path
+        .and_then(|path| Path::new(path).file_name())
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("cs2.exe"));
+    if executable_matches {
+        return true;
+    }
+    let title = window_title.trim();
+    title.eq_ignore_ascii_case("Counter-Strike 2")
+        || title
+            .to_ascii_lowercase()
+            .starts_with("counter-strike 2 - ")
 }
 
 #[cfg(not(windows))]
@@ -943,6 +1212,26 @@ mod tests {
             "round": { "phase": "live" }
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn recognizes_cs2_foreground_by_executable_or_window_title() {
+        assert!(is_cs2_window_identity(
+            Some(
+                r"C:\Program Files\Steam\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe"
+            ),
+            ""
+        ));
+        assert!(is_cs2_window_identity(None, "Counter-Strike 2"));
+        assert!(is_cs2_window_identity(
+            None,
+            "Counter-Strike 2 - Direct3D 11"
+        ));
+        assert!(!is_cs2_window_identity(None, "CS Match HUD"));
+        assert!(!is_cs2_window_identity(
+            Some(r"E:\Code\csgo\cs-match-hud\src-tauri\target\debug\cs-match-hud.exe"),
+            "CS Match HUD"
+        ));
     }
 
     fn shared_with(context: GameContext) -> SharedState {
@@ -1081,15 +1370,16 @@ mod tests {
     }
 
     #[test]
-    fn configured_listener_waits_for_first_payload() {
+    fn configured_listener_without_payload_uses_input_only_fallback() {
         let shared = SharedState {
             enabled: true,
             configured: true,
             ..Default::default()
         };
         let decision = decision_from_shared(&shared, true, Some(true));
-        assert!(!decision.allowed);
-        assert_eq!(decision.reason, Some(GsiIgnoreReason::InvalidContext));
+        assert!(decision.allowed);
+        assert_eq!(decision.mode, SampleContextMode::Basic);
+        assert_eq!(decision.reason, None);
     }
 
     #[test]
@@ -1103,19 +1393,6 @@ mod tests {
         let decision = decision_from_shared(&shared, true, Some(true));
         assert!(decision.allowed);
         assert_eq!(decision.mode, SampleContextMode::Basic);
-    }
-
-    #[test]
-    fn stale_lobby_state_remains_filtered() {
-        let mut context = parse_payload(&payload("x", "Rifle", "weapon_ak47", 30), "x").unwrap();
-        context.activity = Some("menu".to_string());
-        let mut shared = shared_with(context);
-        shared.last_received = Instant::now().checked_sub(Duration::from_secs(4));
-
-        let decision = decision_from_shared(&shared, true, Some(true));
-        assert!(!decision.allowed);
-        assert_eq!(decision.mode, SampleContextMode::Enhanced);
-        assert_eq!(decision.reason, Some(GsiIgnoreReason::InvalidContext));
     }
 
     #[test]
@@ -1136,6 +1413,31 @@ mod tests {
             assert_eq!(decision.mode, SampleContextMode::Basic);
             assert_eq!(decision.reason, Some(GsiIgnoreReason::NotForeground));
         }
+    }
+
+    #[test]
+    fn disabled_filter_accepts_non_cs2_foreground_as_input_only() {
+        let shared = SharedState {
+            enabled: false,
+            configured: true,
+            ..Default::default()
+        };
+        let decision = decision_from_shared(&shared, true, Some(false));
+        assert!(decision.allowed);
+        assert_eq!(decision.mode, SampleContextMode::Basic);
+        assert_eq!(decision.reason, None);
+    }
+
+    #[test]
+    fn disabling_filter_never_waits_for_the_gsi_state_lock() {
+        let reader = GsiInputReader::default();
+        reader.set_filter_enabled(true);
+        let _guard = reader.shared.lock().unwrap();
+        reader.set_filter_enabled(false);
+        let context = reader.input_analysis_context();
+        assert!(context.allowed);
+        assert!(context.recoil_allowed);
+        assert!(context.input_only);
     }
 
     #[test]
@@ -1259,5 +1561,94 @@ mod tests {
         fs::create_dir_all(&cfg).unwrap();
         assert_eq!(normalize_cs2_root(&cfg), Some(temp.clone()));
         fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn ammo_drop_records_qpc_interval_and_can_be_drained() {
+        let reader = GsiInputReader::default();
+        update_context(
+            &reader.shared,
+            GameContext {
+                weapon: Some(ActiveWeapon {
+                    name: Some("weapon_ak47".into()),
+                    ammo_clip: Some(30),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        update_context(
+            &reader.shared,
+            GameContext {
+                weapon: Some(ActiveWeapon {
+                    name: Some("weapon_ak47".into()),
+                    ammo_clip: Some(29),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        let drops = reader.drain_ammo_drops();
+        assert_eq!(drops.len(), 1);
+        assert_eq!(drops[0].seq, 1);
+        assert_eq!(drops[0].weapon_name, "weapon_ak47");
+        assert_eq!(drops[0].previous_ammo, 30);
+        assert_eq!(drops[0].ammo, 29);
+        assert!(drops[0].interval_end_secs >= drops[0].interval_start_secs);
+        assert!(reader.drain_ammo_drops().is_empty());
+
+        update_context(
+            &reader.shared,
+            GameContext {
+                weapon: Some(ActiveWeapon {
+                    name: Some("weapon_m4a1".into()),
+                    ammo_clip: Some(30),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        assert!(reader.drain_ammo_drops().is_empty());
+    }
+
+    #[test]
+    fn reload_and_weapon_switch_do_not_record_ammo_drops() {
+        let reader = GsiInputReader::default();
+        update_context(
+            &reader.shared,
+            GameContext {
+                weapon: Some(ActiveWeapon {
+                    name: Some("weapon_ak47".into()),
+                    ammo_clip: Some(1),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        update_context(
+            &reader.shared,
+            GameContext {
+                weapon: Some(ActiveWeapon {
+                    name: Some("weapon_ak47".into()),
+                    ammo_clip: Some(30),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        assert!(reader.drain_ammo_drops().is_empty());
+
+        update_context(
+            &reader.shared,
+            GameContext {
+                weapon: Some(ActiveWeapon {
+                    name: Some("weapon_m4a1".into()),
+                    ammo_clip: Some(20),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        assert!(reader.drain_ammo_drops().is_empty());
     }
 }

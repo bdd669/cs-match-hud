@@ -14,15 +14,18 @@
   --color-accent: #4a90e2;
   --color-accent-hover: #3b7dd8;
   --color-accent-muted: #6ba3e8;
+  --color-accent-pink: #f25c84;
+  --color-accent-pink-hover: #e14b74;
+  --color-accent-pink-muted: #f78ba6;
   --color-team-a: #4a90e2;
-  --color-team-a-strong: #3a7fd4;
+  --color-team-a-strong: #3b7dd8;
   --color-team-b: #f5a623;
   --color-team-b-strong: #e09818;
-  --color-win: #52c41a;
-  --color-loss: #f5222d;
-  --color-success: #52c41a;
-  --color-warning: #faad14;
-  --color-danger: #f5222d;
+  --color-win: #10b981;
+  --color-loss: #e11d48;
+  --color-success: #10b981;
+  --color-warning: #f59e0b;
+  --color-danger: #e11d48;
   --font-sans: 'Segoe UI', system-ui, -apple-system, sans-serif;
 }
 
@@ -67,9 +70,9 @@ body {
 
 .hud-module-card:hover {
   box-shadow:
-    0 0 0 1px rgb(59 130 246 / 0.16),
-    0 2px 4px -1px rgb(0 0 0 / 0.06),
-    0 8px 20px -4px rgb(0 0 0 / 0.08);
+    0 0 0 1px rgb(74 144 226 / 0.16),
+    0 2px 8px -2px rgb(74 144 226 / 0.10),
+    0 8px 24px -6px rgb(242 92 132 / 0.06);
 }
 
 .app-view-enter-active {

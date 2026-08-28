@@ -17,6 +17,7 @@ import type { HudModulePreviewMode } from '../../modules/hudModules';
 import CounterStrafingLineChart from '../counter-strafing/CounterStrafingLineChart.vue';
 import CounterStrafingCombo from '../counter-strafing/CounterStrafingCombo.vue';
 import ShootingErrorBars from '../counter-strafing/ShootingErrorBars.vue';
+import { useRandomMapBackground } from './mapBackgrounds';
 
 const props = defineProps<{
   mode: HudModulePreviewMode;
@@ -37,15 +38,6 @@ const SHOT_SPEED_SEQUENCE = [
   0.91, 1.18, 0.45, 0.36, 1.51, 0.78, 0.27, 1.03, 0.62, 0.41,
 ] as const;
 
-const MAP_BACKGROUNDS = [
-  'https://www.csgo.com.cn/images/maps/jianying/map_nuke.jpg',
-  'https://www.csgo.com.cn/images/maps/jianying/map_mirage.jpg',
-  'https://www.csgo.com.cn/images/maps/jianying/map_inferno.jpg',
-  'https://www.csgo.com.cn/images/maps/jianying/map_ancient.jpg',
-  'https://www.csgo.com.cn/images/maps/jianying/map_anubis.jpg',
-  'https://www.csgo.com.cn/images/maps/jianying/map_dust2.jpg',
-] as const;
-
 const PERFECT_THRESHOLD_MS = DEFAULT_COUNTER_STRAFING_SETTINGS.assessmentPerfectThresholdMs;
 const SUCCESS_THRESHOLD_MS = DEFAULT_COUNTER_STRAFING_SETTINGS.assessmentSuccessThresholdMs;
 const MAX_DIFF_MS = DEFAULT_COUNTER_STRAFING_SETTINGS.assessmentMaxDiffMs;
@@ -56,7 +48,7 @@ const cardVisible = ref(true);
 const sampleIndex = ref(18);
 const frozenSnapshot = ref<CounterStrafingSnapshot | null>(null);
 const frozenAssessmentSnapshot = ref<CounterStrafingAssessmentSnapshot | null>(null);
-const mapBackgroundUrl = MAP_BACKGROUNDS[Math.floor(Math.random() * MAP_BACKGROUNDS.length)];
+const mapBackgroundUrl = useRandomMapBackground();
 let sampleTimer: ReturnType<typeof window.setInterval> | null = null;
 let visibilityObserver: IntersectionObserver | null = null;
 

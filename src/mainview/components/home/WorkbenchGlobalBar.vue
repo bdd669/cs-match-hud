@@ -2,6 +2,7 @@
 import { useI18n } from 'vue-i18n';
 import {
   CircleStop,
+  LayoutDashboard,
   Loader2,
   Zap,
 } from 'lucide-vue-next';
@@ -16,6 +17,7 @@ defineProps<{
 const emit = defineEmits<{
   batchStart: [];
   batchStop: [];
+  openHudLayout: [];
 }>();
 
 const { t } = useI18n();
@@ -36,11 +38,20 @@ const { t } = useI18n();
     </div>
 
     <!-- 右侧全部启动/全部停止主按钮 -->
-    <div class="flex shrink-0 items-center">
+    <div class="flex shrink-0 items-center gap-2">
+      <button
+        type="button"
+        class="inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-border bg-base px-3 text-[11px] font-medium text-fg-secondary transition-[background-color,color,scale] duration-150 hover:bg-elevated hover:text-fg active:scale-[0.96]"
+        @click="emit('openHudLayout')"
+      >
+        <LayoutDashboard class="size-3.5" aria-hidden="true" />
+        <span>{{ t('home.hudLayout') }}</span>
+      </button>
+
       <button
         v-if="runningCount > 0"
         type="button"
-        class="inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-danger/25 bg-danger/10 px-4 text-[12px] font-semibold text-danger shadow-xs transition-all duration-150 hover:bg-danger/18 active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-50"
+        class="inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-danger/25 bg-danger/10 px-4 text-[12px] font-semibold text-danger shadow-xs transition-[background-color,scale] duration-150 hover:bg-danger/18 active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-50"
         :disabled="busyBatch"
         @click="emit('batchStop')"
       >
@@ -52,7 +63,7 @@ const { t } = useI18n();
       <button
         v-else
         type="button"
-        class="inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg bg-accent px-4 text-[12px] font-semibold text-white shadow-sm shadow-accent/25 transition-all duration-150 hover:bg-accent-hover active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-50"
+        class="inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg bg-accent px-4 text-[12px] font-semibold text-white shadow-sm shadow-accent/25 transition-[background-color,scale] duration-150 hover:bg-accent-hover active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-50"
         :disabled="busyBatch"
         @click="emit('batchStart')"
       >

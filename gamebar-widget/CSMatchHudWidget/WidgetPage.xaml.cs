@@ -25,7 +25,9 @@ namespace CSMatchHudWidget
         private static readonly TimeSpan PrimaryRequestTimeout = TimeSpan.FromMilliseconds(350);
         private static readonly TimeSpan FallbackRequestTimeout = TimeSpan.FromMilliseconds(150);
         private static readonly TimeSpan StreamReconnectDelay = TimeSpan.FromMilliseconds(300);
-        private static readonly TimeSpan StreamReadTimeout = TimeSpan.FromSeconds(4);
+        private static readonly TimeSpan StreamReadTimeout = TimeSpan.FromSeconds(15);
+        private static readonly SolidColorBrush IdleRootBrush = new SolidColorBrush(Color.FromArgb(0x99, 0, 0, 0));
+        private static readonly SolidColorBrush LiveRootBrush = new SolidColorBrush(Colors.Transparent);
 
         private readonly HttpClient _httpClient = new HttpClient();
         private readonly CancellationTokenSource _streamCts = new CancellationTokenSource();
@@ -57,21 +59,20 @@ namespace CSMatchHudWidget
         private double _shootingChartOpacity = 1.0;
         private string _contentMode = "all";
         private string _assessmentChartType = "line";
-        private static readonly CoreCursor SplitterArrowCursor = new CoreCursor(CoreCursorType.Arrow, 0);
-        private static readonly CoreCursor SplitterResizeCursor = new CoreCursor(CoreCursorType.SizeNorthSouth, 0);
-
-        private bool _isDraggingSplitter;
-        private bool _splitterHot;
+        private string _assessmentBackgroundColor = "#00000000";
+        private string _shootingBackgroundColor = "#00000000";
+        private string _recoilBackgroundColor = "#00000000";
+        private string _airSyncBackgroundColor = "#00000000";
         private LayoutFingerprint _lastLayoutFingerprint;
-        private uint _splitterPointerId;
 
         public WidgetPage()
         {
             InitializeComponent();
             _assessmentChart = new AssessmentChartRenderer(AssessmentChart);
             _shootingChart = new ShootingChartRenderer(ShootingChart);
-            AssessmentPanel.Opacity = _assessmentChartOpacity;
-            ShootingPanel.Opacity = _shootingChartOpacity;
+            InitializeExtendedWidgetLayout();
+            AssessmentContent.Opacity = _assessmentChartOpacity;
+            ShootingContent.Opacity = _shootingChartOpacity;
             _assessmentChart.Configure(_lineStrokeWidth, _assessmentChartType);
             _comboHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(360) };
             _comboHideTimer.Tick += OnComboHideTick;
@@ -83,13 +84,15 @@ namespace CSMatchHudWidget
 
         private void OnLoaded(object sender, RoutedEventArgs e)
         {
-            SetLinkState(WidgetLinkState.Preparing, L("请打开 CS 对局 HUD开始记录", "Open CS Match HUD and start recording"));
+            AttachWidgetState();
+            SetLinkState(WidgetLinkState.Preparing, IdleHint());
             UpdateChartStatsVisibility();
             _ = StreamLoopAsync();
         }
 
         private void OnUnloaded(object sender, RoutedEventArgs e)
         {
+            DetachWidgetState();
             _streamCts.Cancel();
             _comboHideTimer.Stop();
             StopComboAnimation();
@@ -129,18 +132,15 @@ namespace CSMatchHudWidget
                             _reconnectStartedAt = DateTimeOffset.UtcNow;
                         }
 
-                        if (DateTimeOffset.UtcNow - _reconnectStartedAt.Value >= AutoReconnectGuidanceDelay)
+                        var hadLiveSnapshot = _hasLiveSnapshot;
+                        var reconnectElapsed = DateTimeOffset.UtcNow - _reconnectStartedAt.Value;
+                        if (hadLiveSnapshot && reconnectElapsed >= AutoReconnectGuidanceDelay)
                         {
                             await RunOnUiThreadAsync(() =>
                             {
                                 ResetIdleState();
-                                SetLinkState(WidgetLinkState.Offline, L("请确认 CS 对局 HUD已启动并开始记录", "Make sure CS Match HUD is running and recording"));
+                                SetLinkState(WidgetLinkState.Offline, IdleHint());
                             });
-                        }
-                        else
-                        {
-                            await RunOnUiThreadAsync(() =>
-                                SetLinkState(WidgetLinkState.Reconnecting, L("请运行 CS 对局 HUD", "Please run CS Match HUD")));
                         }
                     }
 
@@ -303,6 +303,11 @@ namespace CSMatchHudWidget
             }
 
             var type = typeValue.GetString();
+            if (type == "ping")
+            {
+                return true;
+            }
+
             if (type == "shootingRecord"
                 && json.TryGetValue("record", out var shootingRecordValue)
                 && shootingRecordValue.ValueType == JsonValueType.Object)
@@ -316,6 +321,12 @@ namespace CSMatchHudWidget
                 && assessmentRecordValue.ValueType == JsonValueType.Object)
             {
                 ApplyAssessmentRecordDelta(assessmentRecordValue.GetObject());
+                return true;
+            }
+
+            if (type == "layout")
+            {
+                ApplyExtendedLayoutFromSnapshot(json);
                 return true;
             }
 
@@ -379,15 +390,9 @@ namespace CSMatchHudWidget
             }
         }
 
-        private void OnRootGridSizeChanged(object sender, SizeChangedEventArgs e)
+        private void OnPanelSizeChanged(object sender, SizeChangedEventArgs e)
         {
-            if (_isDraggingSplitter)
-            {
-                return;
-            }
-
-            ApplyWidgetLayout();
-            UpdateChartStatsVisibility();
+            ApplyAdaptivePanelMetrics();
         }
 
         private static Visibility StatVisibility(bool show)
@@ -424,6 +429,7 @@ namespace CSMatchHudWidget
         {
             UpdateAssessmentStatsVisibility();
             UpdateShootingStatsVisibility();
+            ApplyAdaptivePanelMetrics();
         }
 
         private void UpdateAssessmentStatsVisibility()
@@ -534,10 +540,13 @@ namespace CSMatchHudWidget
 
         private void ApplyDisplaySettings(bool redrawCharts)
         {
-            AssessmentPanel.Opacity = _assessmentChartOpacity;
-            ShootingPanel.Opacity = _shootingChartOpacity;
+            AssessmentPanel.Opacity = 1;
+            ShootingPanel.Opacity = 1;
+            AssessmentContent.Opacity = _assessmentChartOpacity;
+            ShootingContent.Opacity = _shootingChartOpacity;
+            ApplyHudBackgroundBrushes();
             _assessmentChart.Configure(_lineStrokeWidth, _assessmentChartType);
-            ApplyStatFontSizes();
+            ApplyAdaptivePanelMetrics();
             if (!redrawCharts || _lastRoot == null)
             {
                 return;
@@ -547,16 +556,37 @@ namespace CSMatchHudWidget
             RedrawCharts(_lastRoot);
         }
 
+        private void ApplyAdaptivePanelMetrics()
+        {
+            var assessmentLayout = HudDisplayMetrics.ComputePanelLayout(AssessmentPanel.ActualHeight);
+            var assessmentMargin = new Thickness(1, 0, 1, assessmentLayout.StatsMarginBottom);
+            if (AssessmentStatsRow.Margin != assessmentMargin)
+            {
+                AssessmentStatsRow.Margin = assessmentMargin;
+            }
+
+            var shootingLayout = HudDisplayMetrics.ComputePanelLayout(ShootingPanel.ActualHeight);
+            var shootingMargin = new Thickness(1, 0, 1, shootingLayout.StatsMarginBottom);
+            if (ShootingStatsRow.Margin != shootingMargin)
+            {
+                ShootingStatsRow.Margin = shootingMargin;
+            }
+
+            ApplyStatFontSizes();
+        }
+
         private void ApplyStatFontSizes()
         {
-            var (labelPx, valuePx) = HudDisplayMetrics.ComputeStatFontSizes(_statTextScale);
-            ApplyStatGroupFonts(AssessmentAvgStatGroup, labelPx, valuePx);
-            ApplyStatGroupFonts(AssessmentSuccessStatGroup, labelPx, valuePx);
-            ApplyStatGroupFonts(AssessmentStdDevStatGroup, labelPx, valuePx);
-            ApplyStatGroupFonts(ShootingErrorStatGroup, labelPx, valuePx);
-            ApplyStatGroupFonts(ShootingStableStatGroup, labelPx, valuePx);
-            TendencyText.FontSize = valuePx;
-            TendencyTextShadow.FontSize = valuePx;
+            var (assessmentLabelPx, assessmentValuePx) = HudDisplayMetrics.ComputeStatFontSizes(_statTextScale);
+            ApplyStatGroupFonts(AssessmentAvgStatGroup, assessmentLabelPx, assessmentValuePx);
+            ApplyStatGroupFonts(AssessmentSuccessStatGroup, assessmentLabelPx, assessmentValuePx);
+            ApplyStatGroupFonts(AssessmentStdDevStatGroup, assessmentLabelPx, assessmentValuePx);
+            TendencyText.FontSize = assessmentValuePx;
+            TendencyTextShadow.FontSize = assessmentValuePx;
+
+            var (shootingLabelPx, shootingValuePx) = HudDisplayMetrics.ComputeStatFontSizes(_statTextScale);
+            ApplyStatGroupFonts(ShootingErrorStatGroup, shootingLabelPx, shootingValuePx);
+            ApplyStatGroupFonts(ShootingStableStatGroup, shootingLabelPx, shootingValuePx);
         }
 
         private static void ApplyStatGroupFonts(StackPanel group, double labelPx, double valuePx)
@@ -606,10 +636,7 @@ namespace CSMatchHudWidget
 
         private void ApplyLayoutFromSnapshot(JsonObject root)
         {
-            if (_isDraggingSplitter)
-            {
-                return;
-            }
+            ApplyExtendedLayoutFromSnapshot(root);
 
             var showAssessment = true;
             var showShooting = true;
@@ -621,6 +648,10 @@ namespace CSMatchHudWidget
             var shootingChartOpacity = _shootingChartOpacity;
             var contentMode = _contentMode;
             var assessmentChartType = _assessmentChartType;
+            var assessmentBackgroundColor = _assessmentBackgroundColor;
+            var shootingBackgroundColor = _shootingBackgroundColor;
+            var recoilBackgroundColor = _recoilBackgroundColor;
+            var airSyncBackgroundColor = _airSyncBackgroundColor;
             if (root.TryGetValue("layout", out var layoutValue) && layoutValue.ValueType == JsonValueType.Object)
             {
                 var layout = layoutValue.GetObject();
@@ -635,6 +666,10 @@ namespace CSMatchHudWidget
                 contentMode = NormalizeContentMode(JsonHelpers.GetString(layout, "contentMode", "all"));
                 assessmentChartType = NormalizeAssessmentChartType(
                     JsonHelpers.GetString(layout, "assessmentChartType", "line"));
+                assessmentBackgroundColor = JsonHelpers.GetString(layout, "hudAssessmentBackgroundColor", "#00000000");
+                shootingBackgroundColor = JsonHelpers.GetString(layout, "hudShootingBackgroundColor", "#00000000");
+                recoilBackgroundColor = JsonHelpers.GetString(layout, "recoilTraceHudBackgroundColor", "#00000000");
+                airSyncBackgroundColor = JsonHelpers.GetString(layout, "airStrafeSyncHudBackgroundColor", "#00000000");
             }
 
             statTextScale = HudDisplayMetrics.ClampStatTextScale(statTextScale);
@@ -659,6 +694,10 @@ namespace CSMatchHudWidget
                 ShootingChartOpacity = shootingChartOpacity,
                 ContentMode = contentMode,
                 AssessmentChartType = assessmentChartType,
+                AssessmentBackgroundColor = assessmentBackgroundColor,
+                ShootingBackgroundColor = shootingBackgroundColor,
+                RecoilBackgroundColor = recoilBackgroundColor,
+                AirSyncBackgroundColor = airSyncBackgroundColor,
             };
             if (fingerprint.Equals(_lastLayoutFingerprint))
             {
@@ -676,227 +715,18 @@ namespace CSMatchHudWidget
             _shootingChartOpacity = shootingChartOpacity;
             _contentMode = contentMode;
             _assessmentChartType = assessmentChartType;
+            _assessmentBackgroundColor = assessmentBackgroundColor;
+            _shootingBackgroundColor = shootingBackgroundColor;
+            _recoilBackgroundColor = recoilBackgroundColor;
+            _airSyncBackgroundColor = airSyncBackgroundColor;
             ApplyDisplaySettings(false);
             ApplyContentModeVisibility();
             ApplyWidgetLayout();
         }
 
-        private void ApplyPanelRows()
-        {
-            if (_assessmentOnTop)
-            {
-                Grid.SetRow(AssessmentPanel, 0);
-                Grid.SetRow(ShootingPanel, 2);
-                return;
-            }
-
-            Grid.SetRow(ShootingPanel, 0);
-            Grid.SetRow(AssessmentPanel, 2);
-        }
-
-        private void ApplyRowHeights(double ratio, bool dualMode)
-        {
-            if (dualMode)
-            {
-                if (_assessmentOnTop)
-                {
-                    AssessmentRow.Height = new GridLength(ratio, GridUnitType.Star);
-                    ShootingRow.Height = new GridLength(1.0 - ratio, GridUnitType.Star);
-                }
-                else
-                {
-                    AssessmentRow.Height = new GridLength(1.0 - ratio, GridUnitType.Star);
-                    ShootingRow.Height = new GridLength(ratio, GridUnitType.Star);
-                }
-
-                return;
-            }
-
-            if (_showAssessmentChart)
-            {
-                if (_assessmentOnTop)
-                {
-                    AssessmentRow.Height = new GridLength(1, GridUnitType.Star);
-                    ShootingRow.Height = new GridLength(0);
-                }
-                else
-                {
-                    AssessmentRow.Height = new GridLength(0);
-                    ShootingRow.Height = new GridLength(1, GridUnitType.Star);
-                }
-
-                return;
-            }
-
-            if (_assessmentOnTop)
-            {
-                AssessmentRow.Height = new GridLength(0);
-                ShootingRow.Height = new GridLength(1, GridUnitType.Star);
-            }
-            else
-            {
-                AssessmentRow.Height = new GridLength(1, GridUnitType.Star);
-                ShootingRow.Height = new GridLength(0);
-            }
-        }
-
         private void ApplyWidgetLayout(double? ratioOverride = null)
         {
-            if (ratioOverride.HasValue)
-            {
-                _assessmentRatio = ClampRatio(ratioOverride.Value);
-            }
-
-            if (!_showAssessmentChart && !_showShootingChart)
-            {
-                _showAssessmentChart = true;
-            }
-
-            var dualMode = _showAssessmentChart && _showShootingChart;
-            AssessmentPanel.Visibility = _showAssessmentChart ? Visibility.Visible : Visibility.Collapsed;
-            ShootingPanel.Visibility = _showShootingChart ? Visibility.Visible : Visibility.Collapsed;
-            SplitterHandle.Visibility = dualMode ? Visibility.Visible : Visibility.Collapsed;
-            ApplyPanelRows();
-
-            if (!dualMode)
-            {
-                SplitterRow.Height = new GridLength(0);
-                ApplyRowHeights(0, false);
-                UpdateSplitterVisual(false);
-                UpdateChartStatsVisibility();
-                return;
-            }
-
-            SplitterRow.Height = GridLength.Auto;
-            var ratio = ClampRatio(_assessmentRatio);
-            ApplyRowHeights(ratio, true);
-            UpdateSplitterVisual(_splitterHot || _isDraggingSplitter);
-            UpdateChartStatsVisibility();
-        }
-
-        private void UpdateSplitterVisual(bool active)
-        {
-            SplitterHandle.Opacity = active ? 1 : 0.3;
-            SplitterLine.Opacity = _isDraggingSplitter ? 0.95 : active ? 0.7 : 0.35;
-            SplitterGrip.Opacity = active ? 1 : 0;
-        }
-
-        private void SetSplitterCursor(bool resize)
-        {
-            var coreWindow = Window.Current?.CoreWindow;
-            if (coreWindow == null)
-            {
-                return;
-            }
-
-            coreWindow.PointerCursor = resize ? SplitterResizeCursor : SplitterArrowCursor;
-        }
-
-        private double RatioFromPointer(PointerRoutedEventArgs e)
-        {
-            var position = e.GetCurrentPoint(RootGrid).Position;
-            var total = RootGrid.ActualHeight;
-            if (total <= 1)
-            {
-                return _assessmentRatio;
-            }
-
-            var pointerRatio = position.Y / total;
-            return _assessmentOnTop ? ClampRatio(pointerRatio) : ClampRatio(1.0 - pointerRatio);
-        }
-
-        private void OnSplitterPointerEntered(object sender, PointerRoutedEventArgs e)
-        {
-            _splitterHot = true;
-            SetSplitterCursor(true);
-            UpdateSplitterVisual(true);
-        }
-
-        private void OnSplitterPointerExited(object sender, PointerRoutedEventArgs e)
-        {
-            if (_isDraggingSplitter)
-            {
-                return;
-            }
-
-            _splitterHot = false;
-            SetSplitterCursor(false);
-            UpdateSplitterVisual(false);
-        }
-
-        private void OnSplitterPointerPressed(object sender, PointerRoutedEventArgs e)
-        {
-            _isDraggingSplitter = true;
-            _splitterPointerId = e.Pointer.PointerId;
-            SplitterHandle.CapturePointer(e.Pointer);
-            UpdateSplitterVisual(true);
-            ApplyWidgetLayout(RatioFromPointer(e));
-            _lastChartFingerprint = default(ChartFingerprint);
-            if (_lastRoot != null)
-            {
-                RedrawCharts(_lastRoot);
-            }
-        }
-
-        private void OnSplitterPointerMoved(object sender, PointerRoutedEventArgs e)
-        {
-            if (!_isDraggingSplitter || e.Pointer.PointerId != _splitterPointerId)
-            {
-                return;
-            }
-
-            ApplyWidgetLayout(RatioFromPointer(e));
-            _lastChartFingerprint = default(ChartFingerprint);
-            if (_lastRoot != null)
-            {
-                RedrawCharts(_lastRoot);
-            }
-        }
-
-        private async void OnSplitterPointerReleased(object sender, PointerRoutedEventArgs e)
-        {
-            if (!_isDraggingSplitter || e.Pointer.PointerId != _splitterPointerId)
-            {
-                return;
-            }
-
-            _isDraggingSplitter = false;
-            SplitterHandle.ReleasePointerCapture(e.Pointer);
-            var ratio = RatioFromPointer(e);
-            _assessmentRatio = ratio;
-            _lastLayoutFingerprint = default(LayoutFingerprint);
-            ApplyWidgetLayout(ratio);
-            var position = e.GetCurrentPoint(SplitterHandle).Position;
-            _splitterHot = position.X >= 0
-                && position.Y >= 0
-                && position.X <= SplitterHandle.ActualWidth
-                && position.Y <= SplitterHandle.ActualHeight;
-            SetSplitterCursor(_splitterHot);
-            UpdateSplitterVisual(_splitterHot);
-            await SaveLayoutRatioAsync(ratio).ConfigureAwait(false);
-        }
-
-        private async Task SaveLayoutRatioAsync(double ratio)
-        {
-            try
-            {
-                var url = IpcPortDiscovery.GetPrimaryWidgetLayoutUrl();
-                var body = new JsonObject();
-                body.SetNamedValue("gamebarAssessmentRatio", JsonValue.CreateNumberValue(ratio));
-                var content = new HttpStringContent(
-                    body.Stringify(),
-                    Windows.Storage.Streams.UnicodeEncoding.Utf8,
-                    "application/json");
-                var response = await _httpClient.PostAsync(new Uri(url), content).AsTask().ConfigureAwait(false);
-                if (!response.IsSuccessStatusCode)
-                {
-                    Debug.WriteLine($"[CSMatchHudWidget] layout save failed: {response.StatusCode}");
-                }
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"[CSMatchHudWidget] layout save error: {ex}");
-            }
+            ApplyUnifiedWidgetLayout(ratioOverride);
         }
 
         private enum WidgetLinkState
@@ -910,27 +740,22 @@ namespace CSMatchHudWidget
         private void SetLinkState(WidgetLinkState state, string hint = null)
         {
             _linkState = state;
-            switch (state)
+            if (state == WidgetLinkState.Live)
             {
-                case WidgetLinkState.Live:
-                    StatusOverlay.Visibility = Visibility.Collapsed;
-                    return;
-                case WidgetLinkState.Offline:
-                    StatusText.Text = L("未连接", "Offline");
-                    StatusHintText.Text = hint ?? L("请确认 CS 对局 HUD已启动并开始记录", "Make sure CS Match HUD is running and recording");
-                    StatusOverlay.Visibility = Visibility.Visible;
-                    return;
-                case WidgetLinkState.Reconnecting:
-                    StatusText.Text = L("正在自动重连…", "Reconnecting automatically…");
-                    StatusHintText.Text = hint ?? L("请运行 CS 对局 HUD", "Please run CS Match HUD");
-                    StatusOverlay.Visibility = Visibility.Visible;
-                    return;
-                default:
-                    StatusText.Text = L("数据准备中…", "Preparing data…");
-                    StatusHintText.Text = hint ?? L("请打开 CS 对局 HUD开始记录", "Open CS Match HUD and start recording");
-                    StatusOverlay.Visibility = Visibility.Visible;
-                    return;
+                WidgetRoot.Background = LiveRootBrush;
+                StatusOverlay.Visibility = Visibility.Collapsed;
+                return;
             }
+
+            WidgetRoot.Background = IdleRootBrush;
+            StatusText.Text = IdleHint();
+            StatusHintText.Text = hint ?? IdleHint();
+            StatusOverlay.Visibility = Visibility.Visible;
+        }
+
+        private string IdleHint()
+        {
+            return L("请运行 CS 对局 HUD 并开始记录", "Run CS Match HUD and start recording");
         }
 
         private void ResetIdleState()
@@ -946,6 +771,7 @@ namespace CSMatchHudWidget
             ResetShootingStats();
             _assessmentChart.Reset();
             _shootingChart.Reset();
+            ResetExtendedVisuals();
             HideComboImmediate();
             _lastLayoutFingerprint = default(LayoutFingerprint);
         }
@@ -959,26 +785,41 @@ namespace CSMatchHudWidget
                 _locale = nextLocale;
                 ApplyLocale();
             }
-            var active = JsonHelpers.GetBool(root, "active");
-            var listening = JsonHelpers.GetBool(root, "listening");
-
-            if (!active || !listening)
-            {
-                _hasLiveSnapshot = false;
-                ResetIdleState();
-                SetLinkState(
-                    WidgetLinkState.Preparing,
-                    active ? L("等待开始记录", "Waiting for recording to start") : L("请先在急停 HUD 中开始记录", "Start recording in the Counter Strafing HUD"));
-                return;
-            }
+            var nextCounterStrafingListening = TryGetObject(root, "shooting", out var shootingState)
+                && JsonHelpers.GetBool(shootingState, "listening");
+            var nextRecoilListening = TryGetObject(root, "recoilTrace", out var recoilState)
+                && JsonHelpers.GetBool(recoilState, "listening");
+            var nextAirSyncListening = TryGetObject(root, "airStrafeSync", out var airSyncState)
+                && JsonHelpers.GetBool(airSyncState, "listening");
+            var anyListening = nextCounterStrafingListening
+                || nextRecoilListening
+                || nextAirSyncListening;
 
             var wasLive = _hasLiveSnapshot;
             _hasLiveSnapshot = true;
-            SetLinkState(WidgetLinkState.Live);
+            if (anyListening)
+            {
+                SetLinkState(WidgetLinkState.Live);
+            }
+            else
+            {
+                SetLinkState(WidgetLinkState.Preparing, IdleHint());
+            }
+            var moduleLifecycleChanged = nextCounterStrafingListening != _counterStrafingListening
+                || nextRecoilListening != _recoilListening
+                || nextAirSyncListening != _airSyncListening;
+            _counterStrafingListening = nextCounterStrafingListening;
+            _recoilListening = nextRecoilListening;
+            _airSyncListening = nextAirSyncListening;
 
             ApplyLayoutFromSnapshot(root);
+            if (moduleLifecycleChanged)
+            {
+                ApplyUnifiedWidgetLayout(null);
+            }
             ApplyAssessment(root);
             ApplyShooting(root);
+            ApplyInputAnalysis(root, false);
 
             var fingerprint = BuildChartFingerprint(root);
             var needsChartRedraw = !wasLive
@@ -1179,6 +1020,10 @@ namespace CSMatchHudWidget
             public double ShootingChartOpacity;
             public string ContentMode;
             public string AssessmentChartType;
+            public string AssessmentBackgroundColor;
+            public string ShootingBackgroundColor;
+            public string RecoilBackgroundColor;
+            public string AirSyncBackgroundColor;
 
             public bool Equals(LayoutFingerprint other)
             {
@@ -1191,7 +1036,11 @@ namespace CSMatchHudWidget
                     && Math.Abs(AssessmentChartOpacity - other.AssessmentChartOpacity) < 0.001
                     && Math.Abs(ShootingChartOpacity - other.ShootingChartOpacity) < 0.001
                     && string.Equals(ContentMode, other.ContentMode, StringComparison.Ordinal)
-                    && string.Equals(AssessmentChartType, other.AssessmentChartType, StringComparison.Ordinal);
+                    && string.Equals(AssessmentChartType, other.AssessmentChartType, StringComparison.Ordinal)
+                    && string.Equals(AssessmentBackgroundColor, other.AssessmentBackgroundColor, StringComparison.Ordinal)
+                    && string.Equals(ShootingBackgroundColor, other.ShootingBackgroundColor, StringComparison.Ordinal)
+                    && string.Equals(RecoilBackgroundColor, other.RecoilBackgroundColor, StringComparison.Ordinal)
+                    && string.Equals(AirSyncBackgroundColor, other.AirSyncBackgroundColor, StringComparison.Ordinal);
             }
 
             public override bool Equals(object obj)
@@ -1214,6 +1063,10 @@ namespace CSMatchHudWidget
                     hash = hash * 31 + ShootingChartOpacity.GetHashCode();
                     hash = hash * 31 + (ContentMode?.GetHashCode() ?? 0);
                     hash = hash * 31 + (AssessmentChartType?.GetHashCode() ?? 0);
+                    hash = hash * 31 + (AssessmentBackgroundColor?.GetHashCode() ?? 0);
+                    hash = hash * 31 + (ShootingBackgroundColor?.GetHashCode() ?? 0);
+                    hash = hash * 31 + (RecoilBackgroundColor?.GetHashCode() ?? 0);
+                    hash = hash * 31 + (AirSyncBackgroundColor?.GetHashCode() ?? 0);
                     return hash;
                 }
             }
@@ -1585,8 +1438,8 @@ namespace CSMatchHudWidget
             AssessmentStdDevLabel.Text = AssessmentStdDevLabelShadow.Text = L("标准差", "Std. dev.");
             ShootingErrorLabel.Text = ShootingErrorLabelShadow.Text = L("误差", "Error");
             ShootingStableLabel.Text = ShootingStableLabelShadow.Text = L("稳定", "Stable");
-            ToolTipService.SetToolTip(SplitterHandle, L("上下拖动调节图表高度", "Drag vertically to resize the charts"));
             SetLinkState(_linkState);
+            ApplyExtendedLocale();
         }
 
         private static string FormatDiffMs(double diffMs)

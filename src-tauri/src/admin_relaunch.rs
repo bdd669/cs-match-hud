@@ -19,6 +19,7 @@ pub fn relaunch_current_exe_as_admin() -> Result<(), String> {
     let exe = env::current_exe().map_err(|e| format!("无法获取程序路径: {e}"))?;
     let verb = wide(OsStr::new("runas"));
     let file = wide(exe.as_os_str());
+    let parameters = wide(OsStr::new(crate::instance::relaunch_cli_arg()));
 
     let mut info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -26,7 +27,7 @@ pub fn relaunch_current_exe_as_admin() -> Result<(), String> {
         hwnd: HWND::default(),
         lpVerb: PCWSTR(verb.as_ptr()),
         lpFile: PCWSTR(file.as_ptr()),
-        lpParameters: PCWSTR::null(),
+        lpParameters: PCWSTR(parameters.as_ptr()),
         lpDirectory: PCWSTR::null(),
         nShow: SW_SHOWDEFAULT.0,
         ..Default::default()

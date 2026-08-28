@@ -48,11 +48,7 @@ const primaryLabel = computed(() => {
       <div class="flex min-w-0 items-center gap-2.5">
         <div
           class="flex size-8 shrink-0 items-center justify-center rounded-lg transition-colors"
-          :class="
-            isListening
-              ? 'bg-emerald-500/12 text-emerald-600 shadow-[inset_0_0_0_1px_rgb(16_185_129/0.25)]'
-              : 'bg-accent/10 text-accent shadow-[inset_0_0_0_1px_rgb(59_130_246/0.15)]'
-          "
+          :class="module.iconClass"
         >
           <component :is="module.icon" class="size-4" aria-hidden="true" />
         </div>
@@ -81,7 +77,7 @@ const primaryLabel = computed(() => {
       <div class="flex shrink-0 items-center pr-0.5">
         <span
           class="size-2 rounded-full transition-colors"
-          :class="isListening ? 'animate-pulse bg-emerald-500 shadow-[0_0_8px_rgb(16_185_129/0.6)]' : 'bg-fg-muted/40'"
+          :class="isListening ? 'animate-pulse bg-emerald-500 shadow-[0_0_8px_rgb(16_185_129/0.55)]' : 'bg-fg-muted/40'"
           :title="isListening ? t('home.status.running') : t('home.status.idle')"
         />
       </div>
@@ -92,7 +88,6 @@ const primaryLabel = computed(() => {
       role="button"
       tabindex="0"
       class="group/stage relative h-40 w-full min-h-0 min-w-0 cursor-pointer overflow-hidden rounded-lg bg-base shadow-[inset_0_0_0_1px_rgb(0_0_0/0.08)] transition-all duration-150 hover:ring-2 hover:ring-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
-      :title="t('home.openHud')"
       :aria-label="t('home.openHud')"
       @click="emit('open', module.id)"
       @keydown.enter.space.prevent="emit('open', module.id)"
@@ -117,7 +112,12 @@ const primaryLabel = computed(() => {
     </div>
 
     <!-- 底部操作栏：主操作略宽，设置与清除等宽成组 -->
-    <div class="mt-3 grid grid-cols-[minmax(0,7fr)_minmax(0,3fr)_minmax(0,3fr)] gap-1.5 pt-0.5">
+    <div
+      class="mt-3 grid gap-1.5 pt-0.5"
+      :class="module.data
+        ? 'grid-cols-[minmax(0,7fr)_minmax(0,3fr)_minmax(0,3fr)]'
+        : 'grid-cols-[minmax(0,7fr)_minmax(0,6fr)]'"
+    >
       <button
         type="button"
         class="inline-flex h-8 min-w-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2 text-[11px] font-semibold whitespace-nowrap transition-[background-color,color,box-shadow,scale] duration-150 active:enabled:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35 disabled:cursor-not-allowed disabled:opacity-50"
@@ -145,6 +145,7 @@ const primaryLabel = computed(() => {
       </button>
 
       <button
+        v-if="module.data"
         type="button"
         class="inline-flex h-8 min-w-0 cursor-pointer items-center justify-center gap-1 rounded-lg border border-border/70 bg-base px-2 text-[11px] font-medium text-fg-secondary whitespace-nowrap transition-[background-color,color,border-color,scale] duration-150 hover:border-danger/30 hover:bg-danger/8 hover:text-danger active:enabled:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger/25 disabled:cursor-not-allowed disabled:opacity-40"
         :disabled="!hasData || dataBusy || !module.data"

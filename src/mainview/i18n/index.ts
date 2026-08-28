@@ -99,6 +99,10 @@ const EN_ERROR_REPLACEMENTS: ReadonlyArray<readonly [string, string]> = [
   ['无法获取配置目录', 'Could not locate the configuration directory'],
   ['请求失败', 'Request failed'],
   ['操作失败，请稍后重试', 'The action failed. Try again later'],
+  ['停止确认超时', 'Stop confirmation timed out'],
+  ['启动确认超时', 'Start confirmation timed out'],
+  ['停止空中同步失败', 'Could not stop air-strafe sync'],
+  ['未检测到弹药下降，已忽略干火输入段', 'No ammo drop was detected, so the dry-fire segment was ignored'],
 ];
 
 /** Localize app/backend error summaries while retaining unknown diagnostic details verbatim. */

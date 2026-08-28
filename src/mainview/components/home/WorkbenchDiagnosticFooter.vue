@@ -2,9 +2,11 @@
 import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import {
+  AppWindow,
   ChevronRight,
   Filter,
   Keyboard,
+  Monitor,
   ShieldAlert,
   SlidersHorizontal,
 } from 'lucide-vue-next';
@@ -34,6 +36,12 @@ const displayModeText = computed(() => {
   if (props.gameDisplayMode === 'exclusiveFullscreen') return t('hudEnvironment.fullscreen');
   if (props.gameDisplayMode === 'windowed') return t('hudEnvironment.windowed');
   return t('home.displayModeUnset');
+});
+
+const displayModeIcon = computed(() => {
+  if (props.gameDisplayMode === 'exclusiveFullscreen') return Monitor;
+  if (props.gameDisplayMode === 'windowed') return AppWindow;
+  return SlidersHorizontal;
 });
 
 async function handleToggleFilter() {
@@ -127,7 +135,11 @@ async function handleToggleFilter() {
         :title="t('hudEnvironment.openHudDisplaySettings')"
         @click="emit('openDisplaySettings')"
       >
-        <SlidersHorizontal class="size-3 text-fg-muted transition-colors group-hover:text-accent" aria-hidden="true" />
+        <component
+          :is="displayModeIcon"
+          class="size-3 text-fg-muted transition-colors group-hover:text-accent"
+          aria-hidden="true"
+        />
         <span class="text-fg-muted">{{ t('home.displayMode') }}</span>
         <span class="font-semibold text-fg">{{ displayModeText }}</span>
         <ChevronRight class="size-3 text-fg-muted transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-fg" aria-hidden="true" />

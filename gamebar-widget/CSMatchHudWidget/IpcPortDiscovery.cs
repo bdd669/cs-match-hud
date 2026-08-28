@@ -25,10 +25,10 @@ namespace CSMatchHudWidget
             return BuildStreamUrl(port);
         }
 
-        public static string GetPrimaryWidgetLayoutUrl()
+        public static string GetPrimaryWidgetRuntimeUrl()
         {
             var port = ReadPreferredPort();
-            return BuildWidgetLayoutUrl(port);
+            return BuildWidgetRuntimeUrl(port);
         }
 
         public static IReadOnlyList<string> GetFallbackSnapshotUrls()
@@ -181,9 +181,9 @@ namespace CSMatchHudWidget
             return $"http://{DefaultHost}:{port}/stream";
         }
 
-        private static string BuildWidgetLayoutUrl(int port)
+        private static string BuildWidgetRuntimeUrl(int port)
         {
-            return $"http://{DefaultHost}:{port}/widget-layout";
+            return $"http://{DefaultHost}:{port}/widget-runtime";
         }
 
         private static int? ParsePort(string url)

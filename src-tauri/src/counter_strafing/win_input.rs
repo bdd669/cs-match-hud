@@ -1,10 +1,13 @@
 #[cfg(windows)]
 mod platform {
-    use crate::counter_strafing::types::{InputBinding, InputEvent, InputSource};
-    use crossbeam_channel::{unbounded, Receiver, Sender};
+    use crate::counter_strafing::thread_join::join_with_timeout;
+    use crate::counter_strafing::types::{
+        InputBinding, RawInputDiagnostics, RawInputEvent, RawInputKind, WheelDirection,
+    };
+    use crossbeam_channel::{bounded, Receiver, Sender, TrySendError};
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::Mutex;
     use std::sync::{Arc, OnceLock};
     use std::thread::{self, JoinHandle};
@@ -14,9 +17,8 @@ mod platform {
     use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows::Win32::UI::Input::{
-        GetRawInputBuffer, GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT,
-        RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RIDEV_REMOVE, RID_INPUT, RIM_TYPEKEYBOARD,
-        RIM_TYPEMOUSE,
+        GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE,
+        RAWINPUTHEADER, RIDEV_INPUTSINK, RIDEV_REMOVE, RID_INPUT, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetWindowLongPtrW,
@@ -41,12 +43,18 @@ mod platform {
     const RI_MOUSE_BUTTON_4_UP: u16 = 0x0080;
     const RI_MOUSE_BUTTON_5_DOWN: u16 = 0x0100;
     const RI_MOUSE_BUTTON_5_UP: u16 = 0x0200;
+    const RI_MOUSE_WHEEL: u16 = 0x0400;
+    const MOUSE_MOVE_ABSOLUTE: u16 = 0x0001;
 
     const ERROR_CLASS_ALREADY_EXISTS: u32 = 1410;
     const INPUT_INIT_TIMEOUT: Duration = Duration::from_secs(2);
     const INPUT_INIT_POLL: Duration = Duration::from_millis(5);
     const INPUT_HEALTH_CHECK: Duration = Duration::from_millis(50);
     const INPUT_MSG_WAIT_TIMEOUT_MS: u32 = 50;
+    const INPUT_QUEUE_CAPACITY: usize = 65_536;
+    const INPUT_STOP_JOIN_TIMEOUT: Duration = Duration::from_millis(400);
+
+    static INPUT_GENERATION: AtomicU64 = AtomicU64::new(0);
 
     pub fn is_process_elevated() -> bool {
         use windows::Win32::UI::Shell::IsUserAnAdmin;
@@ -82,7 +90,7 @@ mod platform {
             }
         }
         if let Some(handle) = handle {
-            let _ = handle.join();
+            let _ = join_with_timeout(handle, INPUT_STOP_JOIN_TIMEOUT);
         }
     }
 
@@ -109,21 +117,58 @@ mod platform {
         running: Arc<AtomicBool>,
         hwnd: Arc<Mutex<Option<isize>>>,
         handle: Option<JoinHandle<()>>,
-        rx: Receiver<InputEvent>,
+        rx: Receiver<RawInputEvent>,
+        dropped_events: Arc<AtomicU64>,
+        diagnostics: InputDiagnosticsHandle,
+        mouse_move_enabled: Arc<AtomicBool>,
+    }
+
+    #[derive(Clone, Default)]
+    pub struct InputDiagnosticsHandle {
+        received_events: Arc<AtomicU64>,
+        relevant_events: Arc<AtomicU64>,
+        last_input_micros: Arc<AtomicU64>,
+        queue_peak: Arc<AtomicU64>,
+        dropped_events: Arc<AtomicU64>,
+    }
+
+    impl InputDiagnosticsHandle {
+        pub fn snapshot(&self) -> RawInputDiagnostics {
+            let last_input_micros = self.last_input_micros.load(Ordering::Relaxed);
+            let now_micros = (qpc_secs().max(0.0) * 1_000_000.0) as u64;
+            RawInputDiagnostics {
+                received_events: self.received_events.load(Ordering::Relaxed),
+                relevant_events: self.relevant_events.load(Ordering::Relaxed),
+                dropped_events: self.dropped_events.load(Ordering::Relaxed),
+                last_input_age_ms: (last_input_micros != 0)
+                    .then(|| now_micros.saturating_sub(last_input_micros) as f64 / 1_000.0),
+                queue_peak: self.queue_peak.load(Ordering::Relaxed),
+            }
+        }
     }
 
     impl InputListener {
         pub fn start() -> Result<Self, String> {
-            let (tx, rx) = unbounded();
+            let (tx, rx) = bounded(INPUT_QUEUE_CAPACITY);
+            let dropped_events = Arc::new(AtomicU64::new(0));
+            let diagnostics = InputDiagnosticsHandle {
+                dropped_events: Arc::clone(&dropped_events),
+                ..Default::default()
+            };
+            let mouse_move_enabled = Arc::new(AtomicBool::new(false));
             let running = Arc::new(AtomicBool::new(true));
             let ready = Arc::new(AtomicBool::new(false));
             let init_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
             let running_flag = Arc::clone(&running);
             let ready_flag = Arc::clone(&ready);
             let init_error_for_thread = Arc::clone(&init_error);
+            let dropped_for_thread = Arc::clone(&dropped_events);
+            let diagnostics_for_thread = diagnostics.clone();
+            let mouse_move_for_thread = Arc::clone(&mouse_move_enabled);
             let hwnd_slot: Arc<Mutex<Option<isize>>> = Arc::new(Mutex::new(None));
 
             let hwnd_for_thread = Arc::clone(&hwnd_slot);
+            let generation = INPUT_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
             let handle = thread::Builder::new()
                 .name("counter-strafing-input".into())
                 .spawn(move || {
@@ -133,6 +178,10 @@ mod platform {
                         ready_flag,
                         hwnd_for_thread,
                         init_error_for_thread,
+                        dropped_for_thread,
+                        diagnostics_for_thread,
+                        mouse_move_for_thread,
+                        generation,
                     ) {
                         eprintln!("[counter-strafing] input loop error: {e}");
                     }
@@ -153,6 +202,9 @@ mod platform {
                         hwnd: hwnd_slot,
                         handle: Some(handle),
                         rx,
+                        dropped_events,
+                        diagnostics,
+                        mouse_move_enabled,
                     });
                 }
                 if !running.load(Ordering::SeqCst) {
@@ -166,19 +218,35 @@ mod platform {
             Err(format_input_listener_error(detail.as_deref()))
         }
 
-        pub fn receiver(&self) -> &Receiver<InputEvent> {
+        pub fn receiver(&self) -> &Receiver<RawInputEvent> {
             &self.rx
         }
 
-        pub fn stop(&mut self) {
+        pub fn dropped_counter(&self) -> Arc<AtomicU64> {
+            Arc::clone(&self.dropped_events)
+        }
+
+        pub fn diagnostics(&self) -> InputDiagnosticsHandle {
+            self.diagnostics.clone()
+        }
+
+        pub fn set_mouse_move_enabled(&self, enabled: bool) {
+            self.mouse_move_enabled.store(enabled, Ordering::Release);
+        }
+
+        pub fn request_stop(&mut self) {
             self.running.store(false, Ordering::SeqCst);
             if let Some(hwnd) = *self.hwnd.lock().unwrap() {
                 unsafe {
                     let _ = PostMessageW(HWND(hwnd as _), WM_CLOSE, WPARAM(0), LPARAM(0));
                 }
             }
+        }
+
+        pub fn stop(&mut self) {
+            self.request_stop();
             if let Some(handle) = self.handle.take() {
-                let _ = handle.join();
+                let _ = join_with_timeout(handle, INPUT_STOP_JOIN_TIMEOUT);
             }
         }
     }
@@ -190,15 +258,49 @@ mod platform {
     }
 
     struct LoopState {
-        tx: Sender<InputEvent>,
+        tx: Sender<RawInputEvent>,
+        dropped_events: Arc<AtomicU64>,
+        single_input: RAWINPUT,
+        diagnostics: InputDiagnosticsHandle,
+        mouse_move_enabled: Arc<AtomicBool>,
+    }
+
+    impl LoopState {
+        fn emit(&self, event: RawInputEvent) {
+            if matches!(event.kind, RawInputKind::MouseMove { .. })
+                && !self.mouse_move_enabled.load(Ordering::Acquire)
+            {
+                return;
+            }
+            self.diagnostics
+                .relevant_events
+                .fetch_add(1, Ordering::Relaxed);
+            self.diagnostics.last_input_micros.store(
+                (event.time_secs.max(0.0) * 1_000_000.0) as u64,
+                Ordering::Relaxed,
+            );
+            if let Err(error) = self.tx.try_send(event) {
+                if matches!(error, TrySendError::Full(_)) {
+                    self.dropped_events.fetch_add(1, Ordering::Relaxed);
+                }
+            } else {
+                self.diagnostics
+                    .queue_peak
+                    .fetch_max(self.tx.len() as u64, Ordering::Relaxed);
+            }
+        }
     }
 
     fn run_message_loop(
-        tx: Sender<InputEvent>,
+        tx: Sender<RawInputEvent>,
         running: Arc<AtomicBool>,
         ready: Arc<AtomicBool>,
         hwnd_slot: Arc<Mutex<Option<isize>>>,
         init_error: Arc<Mutex<Option<String>>>,
+        dropped_events: Arc<AtomicU64>,
+        diagnostics: InputDiagnosticsHandle,
+        mouse_move_enabled: Arc<AtomicBool>,
+        generation: u64,
     ) -> Result<(), String> {
         let class_name = wide(CLASS_NAME);
         let hwnd = unsafe {
@@ -242,7 +344,13 @@ mod platform {
 
             *hwnd_slot.lock().unwrap() = Some(hwnd.0 as isize);
 
-            let state = Box::new(LoopState { tx });
+            let state = Box::new(LoopState {
+                tx,
+                dropped_events,
+                single_input: RAWINPUT::default(),
+                diagnostics,
+                mouse_move_enabled,
+            });
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
 
             let devices = [
@@ -289,7 +397,12 @@ mod platform {
                 }
             }
 
-            unregister_raw_input_devices();
+            if super::should_unregister_raw_input(
+                generation,
+                INPUT_GENERATION.load(Ordering::SeqCst),
+            ) {
+                unregister_raw_input_devices();
+            }
 
             let raw = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut LoopState;
             if !raw.is_null() {
@@ -334,16 +447,16 @@ mod platform {
             WM_INPUT => {
                 let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut LoopState;
                 if !state_ptr.is_null() {
-                    let state = &*state_ptr;
-                    let mut events = drain_raw_input_buffer();
-                    if events.is_empty() {
-                        events = parse_raw_input_from_handle(HRAWINPUT(lparam.0 as _));
-                    }
-                    for event in events {
-                        let _ = state.tx.send(event);
-                    }
+                    let state = &mut *state_ptr;
+                    parse_raw_input_from_handle(state, HRAWINPUT(lparam.0 as _));
                 }
-                LRESULT(0)
+                // Only foreground RIM_INPUT messages require system cleanup. Background
+                // RIM_INPUTSINK messages are already owned by this window.
+                if wparam.0 == 0 {
+                    DefWindowProcW(hwnd, msg, wparam, lparam)
+                } else {
+                    LRESULT(0)
+                }
             }
             WM_DESTROY => {
                 PostQuitMessage(0);
@@ -353,131 +466,237 @@ mod platform {
         }
     }
 
-    /// 批量排空 Raw Input 队列，避免高回报率鼠标下逐条 GetRawInputData 丢事件。
-    unsafe fn drain_raw_input_buffer() -> Vec<InputEvent> {
+    /// Read the RAWINPUT payload associated with this exact WM_INPUT message once.
+    unsafe fn parse_raw_input_from_handle(state: &mut LoopState, hraw: HRAWINPUT) {
         let header_size = std::mem::size_of::<RAWINPUTHEADER>() as u32;
-        let mut events = Vec::new();
-        let mut seq_time = qpc_secs();
+        let mut size = std::mem::size_of::<RAWINPUT>() as u32;
+        let read = GetRawInputData(
+            hraw,
+            RID_INPUT,
+            Some((&mut state.single_input as *mut RAWINPUT).cast()),
+            &mut size,
+            header_size,
+        );
+        if read == u32::MAX || read == 0 || read < header_size {
+            state.dropped_events.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
 
-        loop {
-            let mut size = 0u32;
-            // pData=NULL 时成功返回 0，所需字节数写入 size；不能把 count==0 当作无数据。
-            let probe = GetRawInputBuffer(None, &mut size, header_size);
-            if probe == u32::MAX || size == 0 {
-                break;
+        state
+            .diagnostics
+            .received_events
+            .fetch_add(1, Ordering::Relaxed);
+        let event_time = qpc_secs();
+        state.diagnostics.last_input_micros.store(
+            (event_time.max(0.0) * 1_000_000.0) as u64,
+            Ordering::Relaxed,
+        );
+        let batch = parse_raw_input_record(&state.single_input, event_time);
+        for event in batch.iter() {
+            state.emit(event);
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct RawEventBatch {
+        events: [Option<RawInputEvent>; 12],
+        len: usize,
+    }
+
+    impl RawEventBatch {
+        fn new() -> Self {
+            Self {
+                events: [None; 12],
+                len: 0,
             }
+        }
 
-            let mut buf = vec![0u8; size as usize];
-            let mut read_size = size;
-            let count = GetRawInputBuffer(
-                Some(buf.as_mut_ptr() as *mut RAWINPUT),
-                &mut read_size,
-                header_size,
+        fn push(&mut self, event: RawInputEvent) {
+            if self.len < self.events.len() {
+                self.events[self.len] = Some(event);
+                self.len += 1;
+            }
+        }
+
+        fn iter(&self) -> impl Iterator<Item = RawInputEvent> + '_ {
+            self.events[..self.len].iter().flatten().copied()
+        }
+    }
+
+    unsafe fn parse_raw_input_record(raw: &RAWINPUT, time: f64) -> RawEventBatch {
+        let mut events = RawEventBatch::new();
+        if raw.header.dwType == RIM_TYPEKEYBOARD.0 as u32 {
+            let kb = raw.data.keyboard;
+            let is_down = kb.Flags & 0x01 == 0;
+            if kb.VKey != 0x00ff {
+                events.push(RawInputEvent {
+                    kind: RawInputKind::Key {
+                        vk: kb.VKey as u16,
+                        is_down,
+                    },
+                    time_secs: time,
+                });
+            }
+            return events;
+        }
+
+        if raw.header.dwType == RIM_TYPEMOUSE.0 as u32 {
+            let mouse = raw.data.mouse;
+            return parse_mouse_record(
+                mouse.Anonymous.Anonymous.usButtonFlags,
+                mouse.Anonymous.Anonymous.usButtonData,
+                mouse.usFlags.0 & MOUSE_MOVE_ABSOLUTE == 0,
+                mouse.lLastX,
+                mouse.lLastY,
+                time,
             );
-            if count == 0 || count == u32::MAX {
-                break;
-            }
-
-            let mut ptr = buf.as_ptr() as *const RAWINPUT;
-            let end = buf.as_ptr().add(read_size as usize);
-
-            while (ptr as *const u8) < end {
-                events.extend(parse_raw_input_record(&*ptr, seq_time));
-                seq_time += 1e-7;
-                ptr = next_raw_input_block(ptr);
-            }
         }
 
         events
     }
 
-    /// WM_INPUT 的 lparam 单条回退，防止批量接口在个别环境下未取到数据。
-    unsafe fn parse_raw_input_from_handle(hraw: HRAWINPUT) -> Vec<InputEvent> {
-        let mut size = 0u32;
-        let _ = GetRawInputData(
-            hraw,
-            RID_INPUT,
-            None,
-            &mut size,
-            std::mem::size_of::<RAWINPUTHEADER>() as u32,
+    fn parse_mouse_record(
+        flags: u16,
+        button_data: u16,
+        relative: bool,
+        dx: i32,
+        dy: i32,
+        time: f64,
+    ) -> RawEventBatch {
+        let mut events = RawEventBatch::new();
+        push_mouse_event(&mut events, flags, RI_MOUSE_LEFT_BUTTON_DOWN, 0, true, time);
+        push_mouse_event(
+            &mut events,
+            flags,
+            RI_MOUSE_RIGHT_BUTTON_DOWN,
+            1,
+            true,
+            time,
         );
-        if size == 0 {
-            return Vec::new();
-        }
-
-        let mut buf = vec![0u8; size as usize];
-        let read = GetRawInputData(
-            hraw,
-            RID_INPUT,
-            Some(buf.as_mut_ptr() as _),
-            &mut size,
-            std::mem::size_of::<RAWINPUTHEADER>() as u32,
+        push_mouse_event(
+            &mut events,
+            flags,
+            RI_MOUSE_MIDDLE_BUTTON_DOWN,
+            2,
+            true,
+            time,
         );
-        if read == u32::MAX || read == 0 {
-            return Vec::new();
+        push_mouse_event(&mut events, flags, RI_MOUSE_BUTTON_4_DOWN, 3, true, time);
+        push_mouse_event(&mut events, flags, RI_MOUSE_BUTTON_5_DOWN, 4, true, time);
+        if flags & RI_MOUSE_WHEEL != 0 {
+            let delta = button_data as i16;
+            if delta != 0 {
+                events.push(RawInputEvent {
+                    kind: RawInputKind::Wheel {
+                        direction: if delta > 0 {
+                            WheelDirection::Up
+                        } else {
+                            WheelDirection::Down
+                        },
+                    },
+                    time_secs: time,
+                });
+            }
         }
-
-        let raw = &*(buf.as_ptr() as *const RAWINPUT);
-        parse_raw_input_record(raw, qpc_secs())
-    }
-
-    unsafe fn next_raw_input_block(ptr: *const RAWINPUT) -> *const RAWINPUT {
-        let size = (*ptr).header.dwSize as usize;
-        let align = std::mem::size_of::<usize>();
-        let aligned_size = (size + align - 1) & !(align - 1);
-        (ptr as *const u8).add(aligned_size) as *const RAWINPUT
-    }
-
-    unsafe fn parse_raw_input_record(raw: &RAWINPUT, time: f64) -> Vec<InputEvent> {
-        if raw.header.dwType == RIM_TYPEKEYBOARD.0 as u32 {
-            let kb = raw.data.keyboard;
-            let is_down = kb.Flags & 0x01 == 0;
-            return vec![InputEvent {
-                source: InputSource::Keyboard(kb.VKey as u16),
-                is_down,
+        if relative && (dx != 0 || dy != 0) {
+            events.push(RawInputEvent {
+                kind: RawInputKind::MouseMove { dx, dy },
                 time_secs: time,
-            }];
+            });
+        }
+        push_mouse_event(&mut events, flags, RI_MOUSE_LEFT_BUTTON_UP, 0, false, time);
+        push_mouse_event(&mut events, flags, RI_MOUSE_RIGHT_BUTTON_UP, 1, false, time);
+        push_mouse_event(
+            &mut events,
+            flags,
+            RI_MOUSE_MIDDLE_BUTTON_UP,
+            2,
+            false,
+            time,
+        );
+        push_mouse_event(&mut events, flags, RI_MOUSE_BUTTON_4_UP, 3, false, time);
+        push_mouse_event(&mut events, flags, RI_MOUSE_BUTTON_5_UP, 4, false, time);
+        events
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn mouse_record_orders_down_wheel_move_and_up_once() {
+            let batch = parse_mouse_record(
+                RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_WHEEL | RI_MOUSE_LEFT_BUTTON_UP,
+                120,
+                true,
+                7,
+                -3,
+                1.0,
+            );
+            let events: Vec<_> = batch.iter().map(|event| event.kind).collect();
+            assert_eq!(
+                events,
+                vec![
+                    RawInputKind::MouseButton {
+                        button: 0,
+                        is_down: true,
+                    },
+                    RawInputKind::Wheel {
+                        direction: WheelDirection::Up,
+                    },
+                    RawInputKind::MouseMove { dx: 7, dy: -3 },
+                    RawInputKind::MouseButton {
+                        button: 0,
+                        is_down: false,
+                    },
+                ]
+            );
         }
 
-        if raw.header.dwType == RIM_TYPEMOUSE.0 as u32 {
-            let mouse = raw.data.mouse;
-            let flags = mouse.Anonymous.Anonymous.usButtonFlags;
-            let mut events = Vec::new();
-            push_mouse_event(&mut events, flags, RI_MOUSE_LEFT_BUTTON_DOWN, 0, true, time);
-            push_mouse_event(&mut events, flags, RI_MOUSE_LEFT_BUTTON_UP, 0, false, time);
-            push_mouse_event(
-                &mut events,
-                flags,
-                RI_MOUSE_RIGHT_BUTTON_DOWN,
-                1,
-                true,
-                time,
-            );
-            push_mouse_event(&mut events, flags, RI_MOUSE_RIGHT_BUTTON_UP, 1, false, time);
-            push_mouse_event(
-                &mut events,
-                flags,
-                RI_MOUSE_MIDDLE_BUTTON_DOWN,
-                2,
-                true,
-                time,
-            );
-            push_mouse_event(
-                &mut events,
-                flags,
-                RI_MOUSE_MIDDLE_BUTTON_UP,
-                2,
-                false,
-                time,
-            );
-            push_mouse_event(&mut events, flags, RI_MOUSE_BUTTON_4_DOWN, 3, true, time);
-            push_mouse_event(&mut events, flags, RI_MOUSE_BUTTON_4_UP, 3, false, time);
-            push_mouse_event(&mut events, flags, RI_MOUSE_BUTTON_5_DOWN, 4, true, time);
-            push_mouse_event(&mut events, flags, RI_MOUSE_BUTTON_5_UP, 4, false, time);
-            return events;
-        }
+        #[test]
+        fn mouse_move_interest_filters_only_relative_motion() {
+            let (tx, rx) = bounded(4);
+            let dropped_events = Arc::new(AtomicU64::new(0));
+            let mouse_move_enabled = Arc::new(AtomicBool::new(false));
+            let state = LoopState {
+                tx,
+                dropped_events,
+                single_input: RAWINPUT::default(),
+                diagnostics: InputDiagnosticsHandle::default(),
+                mouse_move_enabled: Arc::clone(&mouse_move_enabled),
+            };
 
-        Vec::new()
+            state.emit(RawInputEvent {
+                kind: RawInputKind::MouseMove { dx: 3, dy: -2 },
+                time_secs: 1.0,
+            });
+            assert!(rx.try_recv().is_err());
+
+            state.emit(RawInputEvent {
+                kind: RawInputKind::MouseButton {
+                    button: 0,
+                    is_down: true,
+                },
+                time_secs: 1.1,
+            });
+            assert!(matches!(
+                rx.try_recv().map(|event| event.kind),
+                Ok(RawInputKind::MouseButton {
+                    button: 0,
+                    is_down: true
+                })
+            ));
+
+            mouse_move_enabled.store(true, Ordering::Release);
+            state.emit(RawInputEvent {
+                kind: RawInputKind::MouseMove { dx: 4, dy: 1 },
+                time_secs: 1.2,
+            });
+            assert!(matches!(
+                rx.try_recv().map(|event| event.kind),
+                Ok(RawInputKind::MouseMove { dx: 4, dy: 1 })
+            ));
+        }
     }
 
     fn mouse_button_vk(button: u8) -> Option<i32> {
@@ -502,11 +721,12 @@ mod platform {
             InputBinding::Mouse { button, .. } => {
                 mouse_button_vk(*button).map(is_vk_pressed).unwrap_or(false)
             }
+            InputBinding::Wheel { .. } | InputBinding::Disabled { .. } => false,
         }
     }
 
     fn push_mouse_event(
-        out: &mut Vec<InputEvent>,
+        out: &mut RawEventBatch,
         flags: u16,
         flag: u16,
         button: u8,
@@ -514,9 +734,8 @@ mod platform {
         time: f64,
     ) {
         if flags & flag != 0 {
-            out.push(InputEvent {
-                source: InputSource::Mouse(button),
-                is_down,
+            out.push(RawInputEvent {
+                kind: RawInputKind::MouseButton { button, is_down },
                 time_secs: time,
             });
         }
@@ -559,8 +778,10 @@ mod platform {
 
 #[cfg(not(windows))]
 mod platform {
-    use crate::counter_strafing::types::{InputBinding, InputEvent};
-    use crossbeam_channel::{bounded, Receiver};
+    use crate::counter_strafing::types::{InputBinding, RawInputDiagnostics, RawInputEvent};
+    use crossbeam_channel::Receiver;
+    use std::sync::atomic::AtomicU64;
+    use std::sync::Arc;
 
     pub fn qpc_secs() -> f64 {
         0.0
@@ -577,14 +798,35 @@ mod platform {
 
     pub struct InputListener;
 
+    #[derive(Clone, Default)]
+    pub struct InputDiagnosticsHandle;
+
+    impl InputDiagnosticsHandle {
+        pub fn snapshot(&self) -> RawInputDiagnostics {
+            RawInputDiagnostics::default()
+        }
+    }
+
     impl InputListener {
         pub fn start() -> Result<Self, String> {
             Err(format_input_listener_error(Some("急停采集仅支持 Windows")))
         }
 
-        pub fn receiver(&self) -> &Receiver<InputEvent> {
+        pub fn receiver(&self) -> &Receiver<RawInputEvent> {
             unimplemented!()
         }
+
+        pub fn dropped_counter(&self) -> Arc<AtomicU64> {
+            Arc::new(AtomicU64::new(0))
+        }
+
+        pub fn diagnostics(&self) -> InputDiagnosticsHandle {
+            InputDiagnosticsHandle
+        }
+
+        pub fn set_mouse_move_enabled(&self, _enabled: bool) {}
+
+        pub fn request_stop(&mut self) {}
 
         pub fn stop(&mut self) {}
     }
@@ -614,3 +856,19 @@ mod platform {
 }
 
 pub use platform::*;
+
+pub fn should_unregister_raw_input(listener_generation: u64, current_generation: u64) -> bool {
+    listener_generation != 0 && listener_generation == current_generation
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_unregister_raw_input;
+
+    #[test]
+    fn unregisters_only_the_active_listener_generation() {
+        assert!(should_unregister_raw_input(3, 3));
+        assert!(!should_unregister_raw_input(3, 4));
+        assert!(!should_unregister_raw_input(0, 0));
+    }
+}

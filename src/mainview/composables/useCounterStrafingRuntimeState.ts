@@ -8,10 +8,10 @@ import {
   onCounterStrafingAssessmentRecord,
   onCounterStrafingAssessmentSnapshot,
   onCounterStrafingGsiStatus,
+  onCounterStrafingSettings,
   onCounterStrafingShot,
   onCounterStrafingSnapshot,
   onCounterStrafingStatus,
-  removeCounterStrafingGsiConfig,
   saveCounterStrafingSettings,
 } from '@core/counter-strafing/native';
 import {
@@ -100,11 +100,18 @@ export const counterStrafingHasData = computed(() => {
 });
 
 export const counterStrafingHasPreviewData = computed(
-  () => assessmentSnapshot.value.records.length > 0 || snapshot.value.shotRecords.length > 0,
+  () => assessmentSnapshot.value.records.length > 0
+    || snapshot.value.shotRecords.length > 0,
 );
 
 export function applyCounterStrafingShootingSnapshot(next: CounterStrafingSnapshot) {
   snapshot.value = mergeCounterStrafingSnapshot(snapshot.value, next);
+  if (next.keyMap) {
+    counterStrafingRuntimeSettings.value = {
+      ...counterStrafingRuntimeSettings.value,
+      keyMap: next.keyMap,
+    };
+  }
 }
 
 export function applyCounterStrafingAssessmentSnapshot(
@@ -175,6 +182,9 @@ export async function initializeCounterStrafingRuntimeState() {
         };
       }),
       onCounterStrafingAssessmentSnapshot(applyCounterStrafingAssessmentSnapshot),
+      onCounterStrafingSettings((next) => {
+        counterStrafingRuntimeSettings.value = mergeCounterStrafingSettings(next);
+      }),
     ]);
     initialized.value = true;
   })().catch(async (error) => {
@@ -226,12 +236,6 @@ export async function toggleGsiEnhancementEnabled(target?: boolean): Promise<boo
   const updatedSnapshot = await saveCounterStrafingSettings(nextSettings);
   applyCounterStrafingShootingSnapshot(updatedSnapshot);
   counterStrafingRuntimeSettings.value = nextSettings;
-  if (!next) {
-    snapshot.value = {
-      ...snapshot.value,
-      gsiStatus: await removeCounterStrafingGsiConfig(),
-    };
-  }
   return next;
 }
 

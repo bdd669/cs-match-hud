@@ -19,6 +19,41 @@ description = "允许获取急停快照"
 commands.allow = ["get_counter_strafing_snapshot"]
 
 [[permission]]
+identifier = "allow-get-gamebar-widget-runtime"
+description = "允许获取 Game Bar Widget 实际运行时画布信息"
+commands.allow = ["get_gamebar_widget_runtime"]
+
+[[permission]]
+identifier = "allow-get-hud-layout"
+description = "Allow reading the global HUD layout document"
+commands.allow = ["get_hud_layout"]
+
+[[permission]]
+identifier = "allow-apply-hud-layout"
+description = "Allow atomically applying the global HUD layout document"
+commands.allow = ["apply_hud_layout"]
+
+[[permission]]
+identifier = "allow-preview-desktop-hud-geometry"
+description = "Allow previewing a single desktop HUD window position without persisting"
+commands.allow = ["preview_desktop_hud_geometry"]
+
+[[permission]]
+identifier = "allow-preview-gamebar-hud-layout"
+description = "Allow previewing Game Bar Widget layout without persisting"
+commands.allow = ["preview_gamebar_hud_layout"]
+
+[[permission]]
+identifier = "allow-reset-hud-layout"
+description = "Allow resetting the global HUD layout document"
+commands.allow = ["reset_hud_layout"]
+
+[[permission]]
+identifier = "allow-request-gamebar-layout-size"
+description = "Allow explicitly requesting the applied Game Bar design size"
+commands.allow = ["request_gamebar_layout_size"]
+
+[[permission]]
 identifier = "allow-get-counter-strafing-gsi-status"
 description = "允许获取急停助手 GSI 状态"
 commands.allow = ["get_counter_strafing_gsi_status"]
@@ -54,6 +89,46 @@ description = "允许停止急停采集"
 commands.allow = ["stop_counter_strafing"]
 
 [[permission]]
+identifier = "allow-get-recoil-trace-snapshot"
+description = "Allow reading the independent recoil trace snapshot"
+commands.allow = ["get_recoil_trace_snapshot"]
+
+[[permission]]
+identifier = "allow-start-recoil-trace"
+description = "Allow starting recoil trace analysis on the shared Raw Input collector"
+commands.allow = ["start_recoil_trace"]
+
+[[permission]]
+identifier = "allow-stop-recoil-trace"
+description = "Allow stopping recoil trace analysis"
+commands.allow = ["stop_recoil_trace"]
+
+[[permission]]
+identifier = "allow-clear-recoil-trace-records"
+description = "Allow clearing only recoil trace statistics"
+commands.allow = ["clear_recoil_trace_records"]
+
+[[permission]]
+identifier = "allow-get-air-strafe-sync-snapshot"
+description = "Allow reading the independent air-strafe sync snapshot"
+commands.allow = ["get_air_strafe_sync_snapshot"]
+
+[[permission]]
+identifier = "allow-start-air-strafe-sync"
+description = "Allow starting air-strafe sync analysis on the shared Raw Input collector"
+commands.allow = ["start_air_strafe_sync"]
+
+[[permission]]
+identifier = "allow-stop-air-strafe-sync"
+description = "Allow stopping air-strafe sync analysis"
+commands.allow = ["stop_air_strafe_sync"]
+
+[[permission]]
+identifier = "allow-clear-air-strafe-sync-records"
+description = "Allow clearing only air-strafe sync statistics"
+commands.allow = ["clear_air_strafe_sync_records"]
+
+[[permission]]
 identifier = "allow-show-counter-strafing-hud"
 description = "允许显示急停 HUD"
 commands.allow = ["show_counter_strafing_hud"]
@@ -72,6 +147,36 @@ commands.allow = ["hide_counter_strafing_desktop_overlays"]
 identifier = "allow-save-hud-bounds"
 description = "允许保存急停 HUD 位置与尺寸"
 commands.allow = ["save_hud_bounds"]
+
+[[permission]]
+identifier = "allow-save-recoil-trace-hud-bounds"
+description = "允许保存压枪轨迹 HUD 位置与尺寸"
+commands.allow = ["save_recoil_trace_hud_bounds"]
+
+[[permission]]
+identifier = "allow-save-air-strafe-sync-hud-bounds"
+description = "允许保存空中加速同步率 HUD 位置与尺寸"
+commands.allow = ["save_air_strafe_sync_hud_bounds"]
+
+[[permission]]
+identifier = "allow-show-recoil-trace-hud"
+description = "允许显示压枪轨迹 HUD"
+commands.allow = ["show_recoil_trace_hud"]
+
+[[permission]]
+identifier = "allow-hide-recoil-trace-hud"
+description = "允许隐藏压枪轨迹 HUD"
+commands.allow = ["hide_recoil_trace_hud"]
+
+[[permission]]
+identifier = "allow-show-air-strafe-sync-hud"
+description = "允许显示空中加速同步率 HUD"
+commands.allow = ["show_air_strafe_sync_hud"]
+
+[[permission]]
+identifier = "allow-hide-air-strafe-sync-hud"
+description = "允许隐藏空中加速同步率 HUD"
+commands.allow = ["hide_air_strafe_sync_hud"]
 
 [[permission]]
 identifier = "allow-start-binding-capture"

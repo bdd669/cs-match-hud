@@ -155,7 +155,7 @@ namespace CSMatchHudWidget
             }
 
             const double padX = 2;
-            const double padY = 2;
+            var padY = HudDisplayMetrics.ComputePanelLayout(height).ChartPadY;
             var innerW = width - padX * 2;
             var innerH = height - padY * 2;
             var zeroY = padY + innerH / 2;
@@ -437,11 +437,12 @@ namespace CSMatchHudWidget
             }
 
             const double padX = 10;
-            const double padY = 6;
+            var padY = HudDisplayMetrics.ComputePanelLayout(height).ChartPadY;
             var count = MaxPoints;
             var innerW = width - padX * 2;
             var blockW = Math.Max(0, innerW / count);
-            var blockH = height - padY * 2;
+            var blockH = Math.Max(0, height - padY * 2);
+            // Bars stack from the chart bottom up (same as the Vue HUD).
             var barBottom = padY + blockH;
 
             for (var slot = 0; slot < MaxPoints; slot++)
@@ -516,6 +517,7 @@ namespace CSMatchHudWidget
                 {
                     var centerX = x + blockW / 2.0;
                     var (radius, centerY) = HudChartRenderer.TapFirstMarkerLayout(barBottom, blockW, blockH);
+                    centerY = Math.Min(height - radius, centerY);
                     var diameter = radius * 2.0;
                     _tapMarkers[slot].Width = diameter;
                     _tapMarkers[slot].Height = diameter;

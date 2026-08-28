@@ -47,9 +47,10 @@ impl MovementKey {
             MovementKey::Back => BindingRole::Back,
         };
         match settings.key_map.binding_for_role(role) {
-            InputBinding::Keyboard { label, .. } | InputBinding::Mouse { label, .. } => {
-                label.clone()
-            }
+            InputBinding::Keyboard { label, .. }
+            | InputBinding::Mouse { label, .. }
+            | InputBinding::Wheel { label, .. }
+            | InputBinding::Disabled { label } => label.clone(),
         }
     }
 }

@@ -13,6 +13,19 @@ describe('resolveHudModuleStatus', () => {
     expect(HUD_MODULES[0]?.data?.metrics.value.length).toBeGreaterThan(0);
   });
 
+  it('registers recoil trace and air sync as top-level workbench modules', () => {
+    expect(HUD_MODULES.map((module) => module.id)).toEqual([
+      'counter-strafing',
+      'recoil-trace',
+      'air-strafe-sync',
+    ]);
+    expect(HUD_MODULES.every((module) => module.preview)).toBe(true);
+    expect(new Set(HUD_MODULES.map((module) => module.controller)).size).toBe(3);
+    expect(new Set(HUD_MODULES.map((module) => module.view)).size).toBe(3);
+    expect(new Set(HUD_MODULES.map((module) => module.iconClass)).size).toBe(3);
+    expect(HUD_MODULES.every((module) => module.data)).toBe(true);
+  });
+
   it('requires display setup before the first start', () => {
     expect(resolveHudModuleStatus({ listening: false, busy: false, error: null, hasDisplayMode: false }))
       .toBe('needsSetup');

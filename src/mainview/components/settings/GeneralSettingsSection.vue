@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { Filter, FolderOpen, Loader2, RotateCcw, ShieldAlert } from 'lucide-vue-next';
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useCounterStrafing } from '../../composables/useCounterStrafing';
+import RestoreDefaultsDialog from './RestoreDefaultsDialog.vue';
 
 const { t } = useI18n();
 const {
@@ -14,7 +15,14 @@ const {
   repairGsiConfig,
   chooseGsiDirectory,
   openGsiConfigLocation,
+  restoreAllDefaults,
 } = useCounterStrafing();
+
+const resetDialogOpen = ref(false);
+
+async function confirmRestoreDefaults() {
+  if (await restoreAllDefaults()) resetDialogOpen.value = false;
+}
 
 const configurationFailed = computed(() =>
   settings.value.gsiEnhancementEnabled
@@ -42,7 +50,7 @@ const configDisplayText = computed(() => {
 </script>
 
 <template>
-  <section class="space-y-3" :aria-label="t('generalSettings.dataFiltering')">
+  <section class="space-y-3" :aria-label="t('settings.general')">
     <div class="overflow-hidden rounded-lg border border-border bg-surface shadow-sm">
       <label
         class="flex min-h-20 cursor-pointer items-center gap-3.5 px-5 py-4 transition-colors duration-180 hover:bg-elevated/45"
@@ -123,5 +131,34 @@ const configDisplayText = computed(() => {
         </div>
       </div>
     </div>
+
+    <div class="overflow-hidden rounded-lg border border-border bg-surface shadow-sm">
+      <div class="flex items-start gap-3.5 px-5 py-4">
+        <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent">
+          <RotateCcw class="h-4 w-4" aria-hidden="true" />
+        </span>
+        <div class="min-w-0 flex-1">
+          <h3 class="text-[13px] font-semibold text-fg">{{ t('generalSettings.resetAll') }}</h3>
+          <p class="mt-0.5 text-pretty text-[11px] leading-relaxed text-fg-muted">
+            {{ t('generalSettings.resetAllDesc') }}
+          </p>
+        </div>
+        <button
+          type="button"
+          class="inline-flex h-10 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-elevated px-3.5 text-[12px] font-semibold text-fg-secondary transition-[background-color,color,scale] duration-150 hover:bg-muted hover:text-fg active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35 disabled:cursor-not-allowed disabled:opacity-50"
+          :disabled="busy"
+          @click="resetDialogOpen = true"
+        >
+          {{ t('generalSettings.resetAll') }}
+        </button>
+      </div>
+    </div>
+
+    <RestoreDefaultsDialog
+      :open="resetDialogOpen"
+      :busy="busy"
+      @cancel="resetDialogOpen = false"
+      @confirm="confirmRestoreDefaults()"
+    />
   </section>
 </template>

@@ -29,15 +29,15 @@ export async function stopHudModulesForDisplayModeSwitch(
     .map((id) => modules.find((module) => module.id === id))
     .filter((module): module is HudModuleDefinition => Boolean(module));
 
-  const results = await Promise.allSettled(
-    targets.map((module) => module.controller.stop()),
-  );
-  const failedModuleIds = results.flatMap((result, index) => {
-    if (result.status === 'rejected' || !result.value.ok) {
-      return [targets[index]!.id];
+  const failedModuleIds: HudModuleId[] = [];
+  for (const module of targets) {
+    try {
+      const result = await module.controller.stop();
+      if (!result.ok) failedModuleIds.push(module.id);
+    } catch {
+      failedModuleIds.push(module.id);
     }
-    return [];
-  });
+  }
 
   return {
     ok: failedModuleIds.length === 0,

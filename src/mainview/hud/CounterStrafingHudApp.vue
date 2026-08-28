@@ -8,7 +8,7 @@ import {
   onCounterStrafingSnapshot,
   onCounterStrafingStatus,
 } from '@core/counter-strafing/native';
-import { clampHudChartOpacity, showHudChartContent, showHudTextContent } from '@core/counter-strafing/hudDisplay';
+import { clampHudBackgroundColor, clampHudChartOpacity, showHudChartContent, showHudTextContent } from '@core/counter-strafing/hudDisplay';
 import {
   appendShotRecord,
   mergeCounterStrafingSnapshot,
@@ -107,6 +107,9 @@ const statFontSizes = useHudStatFontSizes(statTextScale);
 const shootingChartOpacity = computed(() =>
   clampHudChartOpacity(snapshot.value.hudShootingChartOpacity ?? 1),
 );
+const hudBackgroundColor = computed(() =>
+  clampHudBackgroundColor(snapshot.value.hudBackgroundColor),
+);
 const contentMode = computed(() => snapshot.value.hudContentMode ?? 'all');
 const showText = computed(() => showHudTextContent(contentMode.value));
 const showChart = computed(() => showHudChartContent(contentMode.value));
@@ -197,12 +200,13 @@ onUnmounted(() => {
 <template>
   <div
     ref="hudRootRef"
-    class="hud-root group/hud relative h-full w-full select-none"
+    class="hud-root group/hud relative h-full w-full select-none overflow-hidden"
     :class="{
       'pointer-events-none': snapshot.hudLocked,
       'hud-root--locating': isLocating,
     }"
   >
+    <div class="hud-custom-bg" :style="{ backgroundColor: hudBackgroundColor }" aria-hidden="true" />
     <div class="hud-locate-surface pointer-events-none absolute inset-0 z-9" aria-hidden="true" />
     <div class="hud-frame pointer-events-none absolute inset-0 z-10" aria-hidden="true" />
 

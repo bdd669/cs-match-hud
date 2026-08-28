@@ -1,8 +1,11 @@
 use crate::counter_strafing::ipc_port_discovery;
+use crate::counter_strafing::thread_join::join_with_timeout;
 use crate::counter_strafing::types::{
-    CounterStrafingAssessmentRecord, GameBarIpcSnapshot, ShootingErrorRecord,
+    CounterStrafingAssessmentRecord, GameBarIpcSnapshot, GameBarWidgetLayout, HudLayoutMode,
+    HudModulePlacement, ShootingErrorRecord, WidgetRuntimeSnapshot,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -11,11 +14,16 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
-const READ_BUF_SIZE: usize = 1024;
+const READ_BUF_SIZE: usize = 64 * 1024;
 const ACCEPT_POLL: Duration = Duration::from_millis(5);
 const SHUTDOWN_IO_TIMEOUT: Duration = Duration::from_millis(200);
+const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const STREAM_KEEPALIVE: Duration = Duration::from_millis(1000);
-const SUPERVISOR_POLL: Duration = Duration::from_millis(100);
+#[cfg(test)]
+const STREAM_PING: &[u8] = b"{\"type\":\"ping\"}\n";
+const SUPERVISOR_POLL: Duration = Duration::from_millis(50);
+const IPC_STOP_JOIN_TIMEOUT: Duration = Duration::from_millis(400);
+const IPC_STREAM_QUEUE_LIMIT: usize = 512;
 const IPC_RETRY_DELAYS: [Duration; 6] = [
     Duration::from_millis(250),
     Duration::from_millis(500),
@@ -26,6 +34,24 @@ const IPC_RETRY_DELAYS: [Duration; 6] = [
 ];
 const IPC_BACKGROUND_RETRY_DELAY: Duration = Duration::from_secs(10);
 pub const CONNECTION_STATUS_EVENT: &str = "gamebar-widget-connection-status";
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WidgetLayoutPatch {
+    pub gamebar_assessment_ratio: Option<f64>,
+    pub mode: Option<HudLayoutMode>,
+    pub canvas_width: Option<f64>,
+    pub canvas_height: Option<f64>,
+    pub modules: Option<Vec<HudModulePlacement>>,
+}
+
+#[derive(Debug, Clone)]
+pub enum WidgetIpcCommand {
+    Layout(WidgetLayoutPatch),
+    Runtime(WidgetRuntimeSnapshot),
+}
+
+type WidgetIpcHandler = Arc<dyn Fn(WidgetIpcCommand) -> Result<(), String> + Send + Sync>;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -235,7 +261,8 @@ impl SnapshotSignal {
     pub fn wait_timeout(&self, timeout: Duration) -> bool {
         let (lock, cvar) = &*self.inner;
         let guard = lock.lock().unwrap();
-        let (_seq_guard, result) = cvar.wait_timeout(guard, timeout).unwrap();
+        let (seq_guard, result) = cvar.wait_timeout(guard, timeout).unwrap();
+        drop(seq_guard);
         result.timed_out()
     }
 }
@@ -249,7 +276,7 @@ impl Default for SnapshotSignal {
 /// NDJSON delta lines queued for `/stream` clients (Widget incremental chart updates).
 #[derive(Clone, Default)]
 pub struct IpcStreamQueue {
-    inner: Arc<Mutex<Vec<String>>>,
+    inner: Arc<Mutex<VecDeque<String>>>,
 }
 
 impl IpcStreamQueue {
@@ -261,9 +288,7 @@ impl IpcStreamQueue {
         if let Ok(json) = serde_json::to_string(&IpcStreamLine::ShootingRecord {
             record: record.clone(),
         }) {
-            if let Ok(mut guard) = self.inner.lock() {
-                guard.push(format!("{json}\n"));
-            }
+            self.push_line(format!("{json}\n"));
         }
     }
 
@@ -271,28 +296,52 @@ impl IpcStreamQueue {
         if let Ok(json) = serde_json::to_string(&IpcStreamLine::AssessmentRecord {
             record: record.clone(),
         }) {
-            if let Ok(mut guard) = self.inner.lock() {
-                guard.push(format!("{json}\n"));
+            self.push_line(format!("{json}\n"));
+        }
+    }
+
+    pub fn push_layout(&self, layout: &GameBarWidgetLayout) {
+        if let Ok(json) = serde_json::to_string(&IpcStreamLine::Layout {
+            layout: layout.clone(),
+        }) {
+            self.push_line(format!("{json}\n"));
+        }
+    }
+
+    fn push_line(&self, line: String) {
+        if let Ok(mut guard) = self.inner.lock() {
+            if guard.len() >= IPC_STREAM_QUEUE_LIMIT {
+                guard.pop_front();
             }
+            guard.push_back(line);
         }
     }
 
     pub fn drain(&self) -> Vec<String> {
         self.inner
             .lock()
-            .map(|mut guard| std::mem::take(&mut *guard))
+            .map(|mut guard| guard.drain(..).collect())
             .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.inner.lock().map(|guard| guard.len()).unwrap_or(0)
     }
 }
 
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum IpcStreamLine {
+    Ping,
     ShootingRecord {
         record: ShootingErrorRecord,
     },
     AssessmentRecord {
         record: CounterStrafingAssessmentRecord,
+    },
+    Layout {
+        layout: GameBarWidgetLayout,
     },
 }
 
@@ -300,6 +349,7 @@ pub struct IpcServer {
     stop_flag: Arc<AtomicBool>,
     listener: Arc<Mutex<Option<TcpListener>>>,
     handle: Option<JoinHandle<()>>,
+    snapshot_signal: SnapshotSignal,
     #[allow(dead_code)]
     port: u16,
 }
@@ -307,6 +357,7 @@ pub struct IpcServer {
 pub struct IpcSupervisor {
     stop_flag: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
+    snapshot_signal: SnapshotSignal,
     tracker: IpcConnectionTracker,
     app: AppHandle,
 }
@@ -318,13 +369,14 @@ impl IpcSupervisor {
         get_snapshot: Arc<dyn Fn() -> GameBarIpcSnapshot + Send + Sync>,
         snapshot_signal: SnapshotSignal,
         ipc_stream_queue: IpcStreamQueue,
-        update_widget_layout: Arc<dyn Fn(f64) -> Result<(), String> + Send + Sync>,
+        handle_widget_update: WidgetIpcHandler,
     ) -> Result<Self, String> {
         tracker.set_starting(&app);
         let stop_flag = Arc::new(AtomicBool::new(false));
         let stop_for_thread = Arc::clone(&stop_flag);
         let app_for_thread = app.clone();
         let tracker_for_thread = tracker.clone();
+        let signal_for_thread = snapshot_signal.clone();
         let handle = match thread::Builder::new()
             .name("counter-strafing-ipc-supervisor".into())
             .spawn(move || {
@@ -332,9 +384,9 @@ impl IpcSupervisor {
                     app_for_thread,
                     tracker_for_thread,
                     get_snapshot,
-                    snapshot_signal,
+                    signal_for_thread,
                     ipc_stream_queue,
-                    update_widget_layout,
+                    handle_widget_update,
                     stop_for_thread,
                 )
             }) {
@@ -350,15 +402,21 @@ impl IpcSupervisor {
         Ok(Self {
             stop_flag,
             handle: Some(handle),
+            snapshot_signal,
             tracker,
             app,
         })
     }
 
-    pub fn stop(&mut self) {
+    pub fn request_stop(&mut self) {
         self.stop_flag.store(true, Ordering::SeqCst);
+        self.snapshot_signal.bump();
+    }
+
+    pub fn stop(&mut self) {
+        self.request_stop();
         if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+            let _ = join_with_timeout(handle, IPC_STOP_JOIN_TIMEOUT);
         }
         self.tracker.set_stopped(&self.app);
     }
@@ -376,7 +434,7 @@ fn supervisor_loop(
     get_snapshot: Arc<dyn Fn() -> GameBarIpcSnapshot + Send + Sync>,
     snapshot_signal: SnapshotSignal,
     ipc_stream_queue: IpcStreamQueue,
-    update_widget_layout: Arc<dyn Fn(f64) -> Result<(), String> + Send + Sync>,
+    handle_widget_update: WidgetIpcHandler,
     stop_flag: Arc<AtomicBool>,
 ) {
     let mut failure_count = 0usize;
@@ -387,13 +445,13 @@ fn supervisor_loop(
             Arc::clone(&get_snapshot),
             snapshot_signal.clone(),
             ipc_stream_queue.clone(),
-            Arc::clone(&update_widget_layout),
+            Arc::clone(&handle_widget_update),
             tracker.clone(),
         ) {
             Ok((mut server, port, discovery_warning)) => {
                 tracker.set_listening(&app, port, discovery_warning);
                 while !stop_flag.load(Ordering::SeqCst) {
-                    thread::sleep(SUPERVISOR_POLL);
+                    snapshot_signal.wait_timeout(SUPERVISOR_POLL);
                 }
                 server.stop();
                 break;
@@ -439,7 +497,7 @@ impl IpcServer {
         get_snapshot: Arc<dyn Fn() -> GameBarIpcSnapshot + Send + Sync>,
         snapshot_signal: SnapshotSignal,
         ipc_stream_queue: IpcStreamQueue,
-        update_widget_layout: Arc<dyn Fn(f64) -> Result<(), String> + Send + Sync>,
+        handle_widget_update: WidgetIpcHandler,
         tracker: IpcConnectionTracker,
     ) -> Result<(Self, u16, Option<String>), String> {
         let (listener, port) = ipc_port_discovery::bind_ipc_listener()?;
@@ -460,6 +518,7 @@ impl IpcServer {
         let ipc_stream_queue = Arc::new(ipc_stream_queue);
         let app_for_thread = app.clone();
         let tracker_for_thread = tracker.clone();
+        let signal_for_thread = snapshot_signal.clone();
 
         let handle = match thread::Builder::new()
             .name("counter-strafing-ipc".into())
@@ -468,9 +527,9 @@ impl IpcServer {
                     listener_for_thread,
                     app_for_thread,
                     get_snapshot,
-                    snapshot_signal,
+                    signal_for_thread,
                     ipc_stream_queue,
-                    update_widget_layout,
+                    handle_widget_update,
                     stop_for_thread,
                     tracker_for_thread,
                     port,
@@ -491,6 +550,7 @@ impl IpcServer {
                 stop_flag,
                 listener: listener_slot,
                 handle: Some(handle),
+                snapshot_signal,
                 port,
             },
             port,
@@ -505,12 +565,13 @@ impl IpcServer {
 
     pub fn stop(&mut self) {
         self.stop_flag.store(true, Ordering::SeqCst);
+        self.snapshot_signal.bump();
         ipc_port_discovery::write_ipc_port_discovery_inactive(self.port);
         if let Ok(mut guard) = self.listener.lock() {
             *guard = None;
         }
         if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+            let _ = join_with_timeout(handle, IPC_STOP_JOIN_TIMEOUT);
         }
         ipc_port_discovery::clear_ipc_port_discovery();
     }
@@ -533,7 +594,7 @@ fn server_loop(
     get_snapshot: Arc<dyn Fn() -> GameBarIpcSnapshot + Send + Sync>,
     snapshot_signal: SnapshotSignal,
     ipc_stream_queue: Arc<IpcStreamQueue>,
-    update_widget_layout: Arc<dyn Fn(f64) -> Result<(), String> + Send + Sync>,
+    handle_widget_update: WidgetIpcHandler,
     stop_flag: Arc<AtomicBool>,
     tracker: IpcConnectionTracker,
     port: u16,
@@ -545,7 +606,7 @@ fn server_loop(
     let stream_generation = Arc::new(AtomicU64::new(0));
 
     while !stop_flag.load(Ordering::SeqCst) {
-        let accept_result = {
+        let cloned = {
             let guard = match listener_slot.lock() {
                 Ok(guard) => guard,
                 Err(_) => break,
@@ -553,7 +614,11 @@ fn server_loop(
             let Some(listener) = guard.as_ref() else {
                 break;
             };
-            listener.accept()
+            listener.try_clone()
+        };
+        let accept_result = match cloned {
+            Ok(listener) => listener.accept(),
+            Err(_) => break,
         };
 
         match accept_result {
@@ -567,7 +632,7 @@ fn server_loop(
                 let stream_queue = Arc::clone(&ipc_stream_queue);
                 let stop = Arc::clone(&stop_flag);
                 let generation = Arc::clone(&stream_generation);
-                let update_layout = Arc::clone(&update_widget_layout);
+                let update_layout = Arc::clone(&handle_widget_update);
                 let connection_tracker = tracker.clone();
                 let app_for_connection = app.clone();
                 thread::Builder::new()
@@ -612,7 +677,7 @@ fn handle_client(
     cache: Arc<Mutex<JsonCache>>,
     snapshot_signal: SnapshotSignal,
     ipc_stream_queue: Arc<IpcStreamQueue>,
-    update_widget_layout: Arc<dyn Fn(f64) -> Result<(), String> + Send + Sync>,
+    handle_widget_update: WidgetIpcHandler,
     stop_flag: Arc<AtomicBool>,
     stream_generation: Arc<AtomicU64>,
     tracker: IpcConnectionTracker,
@@ -651,12 +716,18 @@ fn handle_client(
     let path = first_line.split_whitespace().nth(1).unwrap_or_default();
 
     if method == "POST" && path == "/widget-layout" {
-        return handle_widget_layout_post(&mut stream, &request, update_widget_layout.as_ref());
+        return handle_widget_layout_post(&mut stream, &request, handle_widget_update.as_ref());
+    }
+
+    if method == "POST" && path == "/widget-runtime" {
+        return handle_widget_runtime_post(&mut stream, &request, handle_widget_update.as_ref());
     }
 
     if path == "/stream" {
         let _ = stream.set_read_timeout(None);
-        let _ = stream.set_write_timeout(None);
+        // Longer than a ping, shorter than the Widget read timeout, so a stalled client
+        // still cannot pin the server write path indefinitely.
+        let _ = stream.set_write_timeout(Some(STREAM_WRITE_TIMEOUT));
         let my_generation = stream_generation.fetch_add(1, Ordering::SeqCst) + 1;
         let result = handle_stream_connection(
             &mut stream,
@@ -744,7 +815,13 @@ fn handle_stream_connection(
     // already carries the tail window the UI should show statically.
     let _ = ipc_stream_queue.drain();
 
+    if stop_flag.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     let initial_snapshot = get_snapshot();
+    if stop_flag.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     let mut last_revision = snapshot_revision(&initial_snapshot);
     let initial_json = match serde_json::to_string(&initial_snapshot) {
         Ok(json) => format!("{json}\n"),
@@ -771,13 +848,26 @@ fn handle_stream_connection(
                 break;
             }
 
-            for line in ipc_stream_queue.drain() {
+            let drained = ipc_stream_queue.drain();
+            for line in &drained {
                 if write_chunk(stream, line.as_bytes()).is_err() {
                     return Ok(());
                 }
             }
+            if stop_flag.load(Ordering::Relaxed) {
+                break;
+            }
+
+            // Layout/record deltas already updated the Widget. Skip the full snapshot
+            // unless this wake is a keepalive or a data-only bump with an empty queue.
+            if !drained.is_empty() && !timed_out {
+                continue;
+            }
 
             let snapshot = get_snapshot();
+            if stop_flag.load(Ordering::Relaxed) {
+                break;
+            }
             let revision = snapshot_revision(&snapshot);
             if revision != last_revision {
                 let json = match serde_json::to_string(&snapshot) {
@@ -794,8 +884,14 @@ fn handle_stream_connection(
                     break;
                 }
                 last_revision = revision;
-            } else if timed_out && write_chunk(stream, b"\n").is_err() {
-                break;
+            } else if timed_out {
+                let ping = match serde_json::to_string(&IpcStreamLine::Ping) {
+                    Ok(json) => format!("{json}\n"),
+                    Err(_) => break,
+                };
+                if write_chunk(stream, ping.as_bytes()).is_err() {
+                    break;
+                }
             }
         }
 
@@ -878,7 +974,31 @@ fn snapshot_revision(snapshot: &GameBarIpcSnapshot) -> u64 {
         hash = fold_u64(hash, shooting.hud_show_stable_bars as u8 as u64);
         hash = fold_u64(hash, shooting.hud_show_tap_markers as u8 as u64);
     }
+    if let Some(recoil) = &snapshot.recoil_trace {
+        hash = fold_u64(hash, recoil.revision);
+        hash = fold_u64(hash, recoil.dropped_input_events);
+    }
+    if let Some(air_sync) = &snapshot.air_strafe_sync {
+        hash = fold_u64(hash, air_sync.revision);
+        hash = fold_u64(hash, air_sync.dropped_input_events);
+    }
     let layout = &snapshot.layout;
+    hash = fold_u64(hash, layout.mode as u8 as u64);
+    hash = fold_u64(hash, layout.canvas_width.to_bits());
+    hash = fold_u64(hash, layout.canvas_height.to_bits());
+    hash = fold_u64(hash, layout.modules.len() as u64);
+    for module in &layout.modules {
+        for byte in module.id.as_bytes() {
+            hash = fold_u64(hash, *byte as u64);
+        }
+        hash = fold_u64(hash, module.visible as u8 as u64);
+        hash = fold_u64(hash, module.u.to_bits());
+        hash = fold_u64(hash, module.v.to_bits());
+        hash = fold_u64(hash, module.width.to_bits());
+        hash = fold_u64(hash, module.height.to_bits());
+        hash = fold_u64(hash, module.opacity.to_bits());
+        hash = fold_u64(hash, module.z_index as u64);
+    }
     hash = fold_u64(hash, layout.show_assessment_chart as u8 as u64);
     hash = fold_u64(hash, layout.show_shooting_chart as u8 as u64);
     hash = fold_u64(hash, layout.assessment_ratio.to_bits());
@@ -918,31 +1038,51 @@ fn parse_request_body(request: &str) -> Option<String> {
 fn handle_widget_layout_post(
     stream: &mut TcpStream,
     request: &str,
-    update_widget_layout: &(dyn Fn(f64) -> Result<(), String> + Send + Sync),
+    handle_widget_update: &(dyn Fn(WidgetIpcCommand) -> Result<(), String> + Send + Sync),
 ) -> std::io::Result<()> {
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct WidgetLayoutBody {
-        gamebar_assessment_ratio: Option<f64>,
-    }
-
     let (status, body) = match parse_request_body(request) {
-        Some(body_text) => match serde_json::from_str::<WidgetLayoutBody>(&body_text) {
-            Ok(payload) => match payload.gamebar_assessment_ratio {
-                Some(ratio) => match update_widget_layout(ratio) {
-                    Ok(()) => ("200 OK", ok_json()),
-                    Err(e) => ("400 Bad Request", error_json(&e)),
-                },
-                None => (
-                    "400 Bad Request",
-                    error_json("missing gamebarAssessmentRatio"),
-                ),
+        Some(body_text) => match serde_json::from_str::<WidgetLayoutPatch>(&body_text) {
+            Ok(payload)
+                if payload.gamebar_assessment_ratio.is_none()
+                    && payload.mode.is_none()
+                    && payload.canvas_width.is_none()
+                    && payload.canvas_height.is_none()
+                    && payload.modules.is_none() =>
+            {
+                ("400 Bad Request", error_json("empty layout patch"))
+            }
+            Ok(payload) => match handle_widget_update(WidgetIpcCommand::Layout(payload)) {
+                Ok(()) => ("200 OK", ok_json()),
+                Err(e) => ("400 Bad Request", error_json(&e)),
             },
             Err(e) => ("400 Bad Request", error_json(&e.to_string())),
         },
         None => ("400 Bad Request", error_json("missing request body")),
     };
 
+    write_json_response(stream, status, &body)
+}
+
+fn handle_widget_runtime_post(
+    stream: &mut TcpStream,
+    request: &str,
+    handle_widget_update: &(dyn Fn(WidgetIpcCommand) -> Result<(), String> + Send + Sync),
+) -> std::io::Result<()> {
+    let (status, body) = match parse_request_body(request) {
+        Some(body_text) => match serde_json::from_str::<WidgetRuntimeSnapshot>(&body_text) {
+            Ok(runtime) => match handle_widget_update(WidgetIpcCommand::Runtime(runtime)) {
+                Ok(()) => ("200 OK", ok_json()),
+                Err(e) => ("400 Bad Request", error_json(&e)),
+            },
+            Err(e) => ("400 Bad Request", error_json(&e.to_string())),
+        },
+        None => ("400 Bad Request", error_json("missing request body")),
+    };
+
+    write_json_response(stream, status, &body)
+}
+
+fn write_json_response(stream: &mut TcpStream, status: &str, body: &str) -> std::io::Result<()> {
     let response = format!(
         "HTTP/1.1 {status}\r\n\
          Content-Type: application/json; charset=utf-8\r\n\
@@ -1002,6 +1142,8 @@ mod tests {
         let snapshot = GameBarIpcSnapshot {
             assessment: Default::default(),
             shooting: None,
+            recoil_trace: None,
+            air_strafe_sync: None,
             layout: Default::default(),
         };
         let body = serde_json::to_string(&snapshot).unwrap();
@@ -1017,6 +1159,8 @@ mod tests {
         let mut snapshot = GameBarIpcSnapshot {
             assessment: Default::default(),
             shooting: None,
+            recoil_trace: None,
+            air_strafe_sync: None,
             layout: Default::default(),
         };
         let base = snapshot_revision(&snapshot);
@@ -1045,6 +1189,8 @@ mod tests {
         let mut snapshot = GameBarIpcSnapshot {
             assessment: Default::default(),
             shooting: None,
+            recoil_trace: None,
+            air_strafe_sync: None,
             layout: Default::default(),
         };
         let base = snapshot_revision(&snapshot);
@@ -1116,5 +1262,111 @@ mod tests {
         assert!(lines[0].ends_with('\n'));
         assert!(lines[1].contains("\"type\":\"assessmentRecord\""));
         assert!(queue.drain().is_empty());
+    }
+
+    #[test]
+    fn ipc_stream_ping_line_is_json_object() {
+        let json = serde_json::to_string(&IpcStreamLine::Ping).unwrap();
+        assert_eq!(json, "{\"type\":\"ping\"}");
+        assert_eq!(STREAM_PING, b"{\"type\":\"ping\"}\n");
+    }
+
+    #[test]
+    fn ipc_stream_queue_emits_layout_delta_lines() {
+        let queue = IpcStreamQueue::new();
+        queue.push_layout(&GameBarWidgetLayout {
+            canvas_width: 480.0,
+            canvas_height: 320.0,
+            ..Default::default()
+        });
+        let lines = queue.drain();
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("\"type\":\"layout\""));
+        assert!(
+            lines[0].contains("\"canvasWidth\":480.0") || lines[0].contains("\"canvasWidth\":480")
+        );
+        assert!(lines[0].ends_with('\n'));
+    }
+
+    #[test]
+    fn ipc_stream_queue_drops_oldest_lines_when_full() {
+        use crate::counter_strafing::types::{FireSampleKind, ShootingErrorReason};
+
+        let queue = IpcStreamQueue::new();
+        let record = ShootingErrorRecord {
+            error: 0.5,
+            score_label: "test".to_string(),
+            reason: ShootingErrorReason::MultipleDirectionsHeld,
+            movement_keys_down: 1,
+            crouching: false,
+            last_stop_age_ms: 0.0,
+            timing_diff_ms: 0.0,
+            fire_held: true,
+            sample_kind: FireSampleKind::FireDown,
+            is_stable: false,
+            timestamp_ms: 100,
+            estimated_speed: 0.0,
+            accuracy_threshold: 0.0,
+            speed_ratio: 0.0,
+            stop_success_age_ms: 0.0,
+            counter_strafe_active: false,
+            axis_conflict: false,
+            fire_sample_delayed: false,
+            shot_sequence_index: 1,
+            crouch_grace_active: false,
+            context_mode: Default::default(),
+            weapon_name: None,
+            shot_confirmed: false,
+        };
+        for _ in 0..(IPC_STREAM_QUEUE_LIMIT + 25) {
+            queue.push_shooting_record(&record);
+        }
+        assert_eq!(queue.len(), IPC_STREAM_QUEUE_LIMIT);
+    }
+
+    #[test]
+    fn dropping_listener_does_not_deadlock_cloned_nonblocking_accept() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let slot = Arc::new(Mutex::new(Some(listener)));
+        let slot_for_thread = Arc::clone(&slot);
+        let handle = thread::spawn(move || {
+            for _ in 0..40 {
+                let cloned = {
+                    let guard = match slot_for_thread.lock() {
+                        Ok(guard) => guard,
+                        Err(_) => return,
+                    };
+                    let Some(listener) = guard.as_ref() else {
+                        return;
+                    };
+                    listener.try_clone().ok()
+                };
+                let Some(listener) = cloned else {
+                    return;
+                };
+                let _ = listener.accept();
+                thread::sleep(Duration::from_millis(5));
+            }
+        });
+        thread::sleep(Duration::from_millis(15));
+        *slot.lock().unwrap() = None;
+        handle
+            .join()
+            .expect("accept loop should exit after listener drop");
+    }
+
+    #[test]
+    fn snapshot_signal_wakes_stop_waiters_quickly() {
+        let signal = SnapshotSignal::new();
+        let signal_for_thread = signal.clone();
+        let started = std::time::Instant::now();
+        let handle = thread::spawn(move || {
+            signal_for_thread.wait_timeout(Duration::from_secs(2));
+        });
+        thread::sleep(Duration::from_millis(10));
+        signal.bump();
+        handle.join().unwrap();
+        assert!(started.elapsed() < Duration::from_millis(400));
     }
 }

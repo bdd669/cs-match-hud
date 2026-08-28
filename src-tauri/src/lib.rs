@@ -2,16 +2,21 @@ mod admin_relaunch;
 mod counter_strafing;
 mod gamebar_shortcut;
 mod gamebar_widget;
+mod instance;
 mod shutdown;
 mod update;
 
 use admin_relaunch::relaunch_current_exe_as_admin;
-use counter_strafing::{CounterStrafingRuntime, ASSESSMENT_HUD_WINDOW_LABEL, HUD_WINDOW_LABEL};
+use counter_strafing::{
+    runtime::desktop_module_id_for_hud_label, CounterStrafingRuntime, ASSESSMENT_HUD_WINDOW_LABEL,
+    HUD_WINDOW_LABEL,
+};
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
 #[tauri::command]
 fn close_app(app: tauri::AppHandle) {
     shutdown_app(&app);
+    shutdown::schedule_forced_process_exit();
     app.exit(0);
 }
 
@@ -42,6 +47,8 @@ async fn relaunch_as_admin(app: tauri::AppHandle) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(relaunch_current_exe_as_admin)
         .await
         .map_err(|e| format!("重启任务失败: {e}"))??;
+    shutdown_app(&app);
+    shutdown::schedule_forced_process_exit();
     app.exit(0);
     Ok(())
 }
@@ -56,6 +63,8 @@ pub(crate) fn shutdown_app(app: &tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    instance::ensure_single_instance();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -84,6 +93,7 @@ pub fn run() {
             counter_strafing::runtime::reset_counter_strafing_settings_cmd,
             counter_strafing::runtime::get_counter_strafing_snapshot,
             counter_strafing::runtime::get_gamebar_widget_connection_status,
+            counter_strafing::runtime::get_gamebar_widget_runtime,
             counter_strafing::runtime::get_counter_strafing_gsi_status,
             counter_strafing::runtime::install_or_repair_counter_strafing_gsi,
             counter_strafing::runtime::remove_counter_strafing_gsi_config,
@@ -91,10 +101,30 @@ pub fn run() {
             counter_strafing::runtime::clear_counter_strafing_session_data,
             counter_strafing::runtime::start_counter_strafing,
             counter_strafing::runtime::stop_counter_strafing,
+            counter_strafing::runtime::get_recoil_trace_snapshot,
+            counter_strafing::runtime::get_hud_layout,
+            counter_strafing::runtime::apply_hud_layout,
+            counter_strafing::runtime::preview_desktop_hud_geometry,
+            counter_strafing::runtime::preview_gamebar_hud_layout,
+            counter_strafing::runtime::reset_hud_layout,
+            counter_strafing::runtime::request_gamebar_layout_size,
+            counter_strafing::runtime::start_recoil_trace,
+            counter_strafing::runtime::stop_recoil_trace,
+            counter_strafing::runtime::clear_recoil_trace_records,
+            counter_strafing::runtime::get_air_strafe_sync_snapshot,
+            counter_strafing::runtime::start_air_strafe_sync,
+            counter_strafing::runtime::stop_air_strafe_sync,
+            counter_strafing::runtime::clear_air_strafe_sync_records,
             counter_strafing::runtime::show_counter_strafing_hud,
             counter_strafing::runtime::hide_counter_strafing_hud,
             counter_strafing::runtime::hide_counter_strafing_desktop_overlays,
             counter_strafing::runtime::save_hud_bounds,
+            counter_strafing::runtime::save_recoil_trace_hud_bounds,
+            counter_strafing::runtime::save_air_strafe_sync_hud_bounds,
+            counter_strafing::runtime::show_recoil_trace_hud,
+            counter_strafing::runtime::show_air_strafe_sync_hud,
+            counter_strafing::runtime::hide_recoil_trace_hud,
+            counter_strafing::runtime::hide_air_strafe_sync_hud,
             counter_strafing::runtime::get_counter_strafing_assessment_snapshot,
             counter_strafing::runtime::clear_counter_strafing_assessment_records,
             counter_strafing::runtime::show_counter_strafing_assessment_hud,
@@ -121,47 +151,37 @@ pub fn run() {
         .run(|app_handle, event| match event {
             RunEvent::ExitRequested { .. } => {
                 shutdown_app(app_handle);
+                shutdown::schedule_forced_process_exit();
             }
-            RunEvent::WindowEvent { label, event, .. } if label == HUD_WINDOW_LABEL => {
-                match event {
-                    WindowEvent::CloseRequested { api, .. } => {
-                        if !shutdown::is_app_shutting_down() {
-                            api.prevent_close();
-                        }
-                    }
-                    WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
-                        let _ = app_handle
+            RunEvent::Exit => {
+                shutdown::force_process_exit();
+            }
+            RunEvent::WindowEvent { label, event, .. } => match &event {
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                    if desktop_module_id_for_hud_label(&label).is_some() {
+                        app_handle
                             .state::<CounterStrafingRuntime>()
-                            .save_hud_bounds_from_window(app_handle);
+                            .notify_hud_window_geometry(app_handle, &label);
                     }
-                    _ => {}
                 }
-            }
-            RunEvent::WindowEvent { label, event, .. } if label == ASSESSMENT_HUD_WINDOW_LABEL => {
-                match event {
-                    WindowEvent::CloseRequested { api, .. } => {
-                        if !shutdown::is_app_shutting_down() {
+                WindowEvent::CloseRequested { api, .. }
+                    if label == HUD_WINDOW_LABEL
+                        || label == ASSESSMENT_HUD_WINDOW_LABEL
+                        || label == "main" =>
+                {
+                    if label == "main" {
+                        if shutdown::is_app_shutting_down() {
+                            shutdown_app(app_handle);
+                        } else {
                             api.prevent_close();
+                            let _ = app_handle.emit("app-close-requested", ());
                         }
-                    }
-                    WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
-                        let _ = app_handle
-                            .state::<CounterStrafingRuntime>()
-                            .save_assessment_hud_bounds_from_window(app_handle);
-                    }
-                    _ => {}
-                }
-            }
-            RunEvent::WindowEvent { label, event, .. } if label == "main" => {
-                if let WindowEvent::CloseRequested { api, .. } = event {
-                    if shutdown::is_app_shutting_down() {
-                        shutdown_app(app_handle);
-                    } else {
+                    } else if !shutdown::is_app_shutting_down() {
                         api.prevent_close();
-                        let _ = app_handle.emit("app-close-requested", ());
                     }
                 }
-            }
+                _ => {}
+            },
             _ => {}
         });
 }

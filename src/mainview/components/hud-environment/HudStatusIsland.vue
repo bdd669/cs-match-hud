@@ -49,7 +49,7 @@ function activate() {
     <button
       v-if="state && meta"
       type="button"
-      class="hud-status-island no-drag absolute left-1/2 top-1/2 z-20 flex h-10 -translate-x-1/2 -translate-y-1/2 items-center justify-center overflow-hidden rounded-full text-white transition-[width,filter,scale] duration-250 ease-out"
+      class="hud-status-island no-drag absolute left-1/2 top-1/2 z-20 flex h-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center overflow-hidden rounded-full text-white transition-[width,filter,scale] duration-250 ease-out"
       :class="[
         state.actionable ? 'cursor-pointer hover:brightness-[0.94] active:scale-[0.96]' : 'cursor-default',
         meta.tone === 'warning' ? 'hud-status-island--warning' : '',
@@ -61,7 +61,7 @@ function activate() {
       :title="state.actionable ? t('hudEnvironment.openHudDisplaySettings') : undefined"
       @click="activate"
     >
-      <span class="hud-status-island__surface flex h-8 w-full items-center justify-center overflow-hidden rounded-full px-3">
+      <span class="hud-status-island__surface flex h-7 w-full items-center justify-center overflow-hidden rounded-full px-3">
         <Transition name="hud-island-content" mode="out-in">
           <span :key="state.kind" class="hud-status-island__content flex shrink-0 items-center gap-2 whitespace-nowrap">
             <component

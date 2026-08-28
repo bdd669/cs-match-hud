@@ -28,19 +28,21 @@ const appName = computed(() => t('common.appName'));
 
 <template>
   <header
-    class="relative flex h-12 shrink-0 items-center border-b border-border bg-surface"
+    class="relative flex h-11 shrink-0 items-center border-b border-border bg-surface"
     data-tauri-drag-region
   >
     <div class="mr-auto flex min-w-0 flex-1 items-center gap-3 px-4" data-tauri-drag-region>
-      <div class="flex min-w-0 items-center gap-2.5" data-tauri-drag-region>
+      <div class="flex min-w-0 items-center gap-2.5 px-1 py-0.5" data-tauri-drag-region>
         <img
           :src="appIcon"
           alt=""
-          class="h-6 w-6 shrink-0 rounded-md object-cover outline outline-1 -outline-offset-1 outline-black/10"
+          class="h-6 w-6 shrink-0 rounded-md object-cover"
           aria-hidden="true"
         />
-        <p class="truncate text-[13px] font-semibold text-fg">{{ appName }}</p>
-        <span class="shrink-0 text-[11px] tabular-nums text-fg-muted">{{ version }}</span>
+        <div class="flex min-w-0 items-baseline gap-2">
+          <p class="truncate text-[13px] font-semibold text-fg">{{ appName }}</p>
+          <span class="shrink-0 text-[11px] text-fg-muted">{{ version }}</span>
+        </div>
       </div>
 
       <UpdateBadge
@@ -56,36 +58,36 @@ const appName = computed(() => t('common.appName'));
       @open-settings="emit('openHudDisplaySettings')"
     />
 
-    <div class="no-drag ml-auto flex h-full items-stretch">
+    <div class="no-drag relative ml-auto flex h-full items-stretch">
       <button
         v-if="view === 'home'"
         type="button"
-        class="flex min-w-11 cursor-pointer items-center justify-center gap-1.5 px-3 text-[12px] text-fg-muted transition-[background-color,color,scale] duration-150 hover:bg-elevated hover:text-fg active:scale-[0.96]"
+        class="flex h-full cursor-pointer items-center gap-1 px-3 text-[12px] text-fg-muted transition-colors duration-200 hover:bg-elevated hover:text-fg-secondary"
         :title="t('common.settings')"
         :aria-label="t('common.settings')"
         @click="emit('openSettings')"
       >
         <Settings class="h-4 w-4" aria-hidden="true" />
-        <span>{{ t('common.settings') }}</span>
+        <span class="hidden sm:inline">{{ t('common.settings') }}</span>
       </button>
 
       <button
         v-else
         type="button"
-        class="flex min-w-11 cursor-pointer items-center justify-center gap-1.5 px-3 text-[12px] text-fg-muted transition-[background-color,color,scale] duration-150 hover:bg-elevated hover:text-fg active:scale-[0.96]"
+        class="flex h-full cursor-pointer items-center gap-1 px-3 text-[12px] text-fg-muted transition-colors duration-200 hover:bg-elevated hover:text-fg-secondary"
         :title="t('common.previous')"
         :aria-label="t('common.previous')"
         @click="emit('goHome')"
       >
         <ArrowLeft class="h-4 w-4" aria-hidden="true" />
-        <span>{{ t('common.back') }}</span>
+        <span class="hidden sm:inline">{{ t('common.back') }}</span>
       </button>
 
       <div class="mx-1 w-px self-stretch bg-border" aria-hidden="true" />
 
       <button
         type="button"
-        class="flex w-11 cursor-pointer items-center justify-center text-fg-muted transition-[background-color,color] duration-150 hover:bg-elevated hover:text-fg"
+        class="flex w-11 cursor-pointer items-center justify-center text-fg-muted transition-colors duration-200 hover:bg-elevated hover:text-fg"
         :aria-label="t('common.minimize')"
         @click="minimizeWindow"
       >
@@ -93,7 +95,7 @@ const appName = computed(() => t('common.appName'));
       </button>
       <button
         type="button"
-        class="flex w-11 cursor-pointer items-center justify-center text-fg-muted transition-[background-color,color] duration-150 hover:bg-elevated hover:text-fg"
+        class="flex w-11 cursor-pointer items-center justify-center text-fg-muted transition-colors duration-200 hover:bg-elevated hover:text-fg"
         :aria-label="t('common.maximize')"
         @click="toggleMaximizeWindow"
       >
@@ -101,7 +103,7 @@ const appName = computed(() => t('common.appName'));
       </button>
       <button
         type="button"
-        class="flex w-11 cursor-pointer items-center justify-center text-fg-muted transition-[background-color,color] duration-150 hover:bg-danger/8 hover:text-danger"
+        class="flex w-11 cursor-pointer items-center justify-center text-fg-muted transition-colors duration-200 hover:bg-danger/8 hover:text-danger"
         :aria-label="t('common.close')"
         @click="closeWindow"
       >

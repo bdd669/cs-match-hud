@@ -31,7 +31,7 @@ const shellClass = computed(() => {
     return 'border-emerald-500/30 bg-emerald-500/6 text-fg shadow-[0_0_0_1px_rgba(16,185,129,0.06)]';
   }
   if (props.activePage) {
-    return 'border-accent/25 bg-accent/5 text-accent shadow-[0_0_0_1px_rgba(59,130,246,0.04)]';
+    return 'border-accent/25 bg-accent/5 text-accent shadow-[0_0_0_1px_rgba(74,144,226,0.04)]';
   }
   return 'border-border-subtle bg-transparent text-fg-muted hover:border-border hover:bg-elevated/50';
 });

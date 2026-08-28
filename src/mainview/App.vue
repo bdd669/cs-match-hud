@@ -5,7 +5,11 @@ import CloseConfirmDialog from './components/CloseConfirmDialog.vue';
 import TitleBar from './components/TitleBar.vue';
 import HudWorkbenchView from './views/HudWorkbenchView.vue';
 import SettingsView from './views/SettingsView.vue';
-import { HUD_MODULES, getHudModule, type HudModuleId } from './modules/hudModules';
+import {
+  HUD_MODULES,
+  getHudModule,
+  type HudModuleId,
+} from './modules/hudModules';
 import { useCloseConfirm } from './composables/useCloseConfirm';
 import { useUpdateCheck } from './composables/useUpdateCheck';
 import { startupMark } from './utils/startup-metrics';
@@ -21,13 +25,14 @@ import {
   stopHudModulesForDisplayModeSwitch,
   type PendingHudDisplayModeSwitch,
 } from './modules/hudDisplayModeSwitch';
+import { refreshHomeMapBackgrounds } from './components/home/mapBackgrounds';
 
 startupMark('app setup start');
 
 const UpdateDialog = defineAsyncComponent(() => import('./components/UpdateDialog.vue'));
 
 type AppView = 'home' | 'settings' | 'hud';
-type SettingsTab = 'displayMode' | 'general' | 'changelog' | 'about';
+type SettingsTab = 'displayMode' | 'general' | 'hudLayout' | 'changelog' | 'about';
 
 const { t } = useI18n();
 const currentView = ref<AppView>('home');
@@ -85,8 +90,14 @@ function openHudDisplaySettings() {
   openSettings('displayMode');
 }
 
+function openHudLayoutSettings() {
+  openSettings('hudLayout');
+}
+
 function goHome() {
+  const returning = currentView.value !== 'home';
   currentView.value = 'home';
+  if (returning) refreshHomeMapBackgrounds();
 }
 
 function selectInitialDisplayMode(mode: GameDisplayMode) {
@@ -186,6 +197,7 @@ startupMark('app setup end');
           :game-display-mode="environment.gameDisplayMode.value"
           @open="openHud"
           @open-display-settings="openHudDisplaySettings"
+          @open-layout-settings="openHudLayoutSettings"
         />
       </div>
 
@@ -215,8 +227,10 @@ startupMark('app setup end');
           :key="activeHud.id"
           class="h-full"
           :visible="currentView === 'hud'"
+          :entry-hud-id="activeHud.id"
           :widget="widget"
           @open-hud-display-settings="openHudDisplaySettings"
+          @open-hud-layout-settings="openHudLayoutSettings"
           @choose-display-mode="environment.requestDisplayModeDialog"
         />
       </div>

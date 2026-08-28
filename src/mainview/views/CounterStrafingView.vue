@@ -4,10 +4,13 @@ import {
   BarChart3,
   BookOpen,
   ChartColumn,
+  CircleStop,
   Gauge,
   Keyboard,
   LayoutDashboard,
   LineChart,
+  Loader2,
+  Play,
   RotateCcw,
   ShieldAlert,
   SlidersHorizontal,
@@ -29,11 +32,13 @@ const { t } = useI18n();
 
 const props = defineProps<{
   visible?: boolean;
+  entryHudId?: string;
   widget: ReturnType<typeof useGameBarWidget>;
 }>();
 
 const emit = defineEmits<{
   openHudDisplaySettings: [];
+  openHudLayoutSettings: [];
   chooseDisplayMode: [];
 }>();
 
@@ -63,6 +68,7 @@ const {
   lastShot,
   lastAssessmentRecord,
   busy,
+  recordingBusy,
   error,
   inputListenNeedsAdmin,
   relaunchBusy,
@@ -71,12 +77,12 @@ const {
   patchNumberSetting,
   patchStatisticsHistoryLimit,
   restoreMovementModelDefaults,
-  restoreAllDefaults,
   beginCapture,
   cancelCapture,
   restoreDefaultKeyMap,
   applySettings,
   restartAsAdmin,
+  toggleListening,
 } = cs;
 
 const activeMeta = computed(() => navItems.value.find((item) => item.id === activeTab.value)!);
@@ -188,27 +194,18 @@ function applyUpcomingTabWidth() {
         </button>
       </nav>
 
-      <div class="shrink-0 border-t border-border bg-surface px-3 py-3">
+      <div class="border-t border-border p-3">
         <button
           type="button"
-          class="group flex w-full cursor-pointer items-center gap-2.5 rounded-lg border border-border bg-surface px-3 py-2.5 text-left shadow-sm transition-[background-color,border-color,transform,box-shadow] duration-200 hover:border-warning/35 hover:bg-warning/5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warning/25 active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:border-border disabled:hover:bg-surface disabled:hover:shadow-sm"
-          :disabled="busy"
-          @click="restoreAllDefaults()"
+          class="inline-flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-lg text-[12px] font-semibold transition-[background-color,color,scale] duration-150 active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-50"
+          :class="snapshot.listening ? 'border border-danger/25 bg-danger/10 text-danger hover:bg-danger/15' : 'bg-accent text-white hover:bg-accent-hover'"
+          :disabled="busy || recordingBusy"
+          @click="toggleListening()"
         >
-          <span
-            class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-elevated text-fg-muted transition-colors duration-200 group-hover:bg-warning/12 group-hover:text-warning group-disabled:bg-elevated group-disabled:text-fg-muted"
-            aria-hidden="true"
-          >
-            <RotateCcw class="h-4 w-4" />
-          </span>
-          <span class="min-w-0 flex-1">
-            <span class="block text-[13px] font-medium text-fg-secondary transition-colors duration-200 group-hover:text-fg">
-              {{ t('counter.reset') }}
-            </span>
-            <span class="mt-0.5 block text-[11px] leading-snug text-fg-muted">
-              {{ t('counter.resetDesc') }}
-            </span>
-          </span>
+          <Loader2 v-if="recordingBusy" class="size-3.5 animate-spin" aria-hidden="true" />
+          <CircleStop v-else-if="snapshot.listening" class="size-3.5" aria-hidden="true" />
+          <Play v-else class="size-3.5 fill-current" aria-hidden="true" />
+          {{ snapshot.listening ? t('home.stop') : t('home.start') }}
         </button>
       </div>
     </aside>
@@ -288,6 +285,7 @@ function applyUpcomingTabWidth() {
             :cs="cs"
             :widget="props.widget"
             @open-hud-display-settings="emit('openHudDisplaySettings')"
+            @open-hud-layout-settings="emit('openHudLayoutSettings')"
             @choose-display-mode="emit('chooseDisplayMode')"
           />
 

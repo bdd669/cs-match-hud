@@ -32,6 +32,8 @@ export default defineConfig({
           rootDir,
           'src/mainview/counter-strafing-assessment-hud.html',
         ),
+        'recoil-trace-hud': path.resolve(rootDir, 'src/mainview/recoil-trace-hud.html'),
+        'air-strafe-sync-hud': path.resolve(rootDir, 'src/mainview/air-strafe-sync-hud.html'),
       },
     },
   },

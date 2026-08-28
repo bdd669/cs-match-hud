@@ -345,6 +345,12 @@
       "description": "Permission identifier",
       "oneOf": [
         {
+          "description": "Allow atomically applying the global HUD layout document",
+          "type": "string",
+          "const": "allow-apply-hud-layout",
+          "markdownDescription": "Allow atomically applying the global HUD layout document"
+        },
+        {
           "description": "允许取消按键映射捕获",
           "type": "string",
           "const": "allow-cancel-binding-capture",
@@ -361,6 +367,12 @@
           "type": "string",
           "const": "allow-check-gamebar-widget-update",
           "markdownDescription": "允许检查 Game Bar Widget 更新"
+        },
+        {
+          "description": "Allow clearing only air-strafe sync statistics",
+          "type": "string",
+          "const": "allow-clear-air-strafe-sync-records",
+          "markdownDescription": "Allow clearing only air-strafe sync statistics"
         },
         {
           "description": "允许清空急停评估记录",
@@ -381,6 +393,12 @@
           "markdownDescription": "允许原子清空急停会话的全部统计数据"
         },
         {
+          "description": "Allow clearing only recoil trace statistics",
+          "type": "string",
+          "const": "allow-clear-recoil-trace-records",
+          "markdownDescription": "Allow clearing only recoil trace statistics"
+        },
+        {
           "description": "允许确认后退出应用",
           "type": "string",
           "const": "allow-close-app",
@@ -391,6 +409,12 @@
           "type": "string",
           "const": "allow-find-gamebar-widget-dev-dist",
           "markdownDescription": "允许查找开发环境 Widget dist 目录"
+        },
+        {
+          "description": "Allow reading the independent air-strafe sync snapshot",
+          "type": "string",
+          "const": "allow-get-air-strafe-sync-snapshot",
+          "markdownDescription": "Allow reading the independent air-strafe sync snapshot"
         },
         {
           "description": "允许获取急停评估快照",
@@ -417,10 +441,34 @@
           "markdownDescription": "允许获取 Game Bar Widget 实时连接状态"
         },
         {
+          "description": "允许获取 Game Bar Widget 实际运行时画布信息",
+          "type": "string",
+          "const": "allow-get-gamebar-widget-runtime",
+          "markdownDescription": "允许获取 Game Bar Widget 实际运行时画布信息"
+        },
+        {
           "description": "允许获取 Game Bar Widget 安装状态",
           "type": "string",
           "const": "allow-get-gamebar-widget-status",
           "markdownDescription": "允许获取 Game Bar Widget 安装状态"
+        },
+        {
+          "description": "Allow reading the global HUD layout document",
+          "type": "string",
+          "const": "allow-get-hud-layout",
+          "markdownDescription": "Allow reading the global HUD layout document"
+        },
+        {
+          "description": "Allow reading the independent recoil trace snapshot",
+          "type": "string",
+          "const": "allow-get-recoil-trace-snapshot",
+          "markdownDescription": "Allow reading the independent recoil trace snapshot"
+        },
+        {
+          "description": "允许隐藏空中加速同步率 HUD",
+          "type": "string",
+          "const": "allow-hide-air-strafe-sync-hud",
+          "markdownDescription": "允许隐藏空中加速同步率 HUD"
         },
         {
           "description": "允许隐藏急停评估 HUD",
@@ -439,6 +487,12 @@
           "type": "string",
           "const": "allow-hide-counter-strafing-hud",
           "markdownDescription": "允许隐藏急停 HUD"
+        },
+        {
+          "description": "允许隐藏压枪轨迹 HUD",
+          "type": "string",
+          "const": "allow-hide-recoil-trace-hud",
+          "markdownDescription": "允许隐藏压枪轨迹 HUD"
         },
         {
           "description": "允许从本地 zip 安装 Game Bar Widget",
@@ -471,6 +525,18 @@
           "markdownDescription": "允许打开 Windows 智能应用控制设置"
         },
         {
+          "description": "Allow previewing a single desktop HUD window position without persisting",
+          "type": "string",
+          "const": "allow-preview-desktop-hud-geometry",
+          "markdownDescription": "Allow previewing a single desktop HUD window position without persisting"
+        },
+        {
+          "description": "Allow previewing Game Bar Widget layout without persisting",
+          "type": "string",
+          "const": "allow-preview-gamebar-hud-layout",
+          "markdownDescription": "Allow previewing Game Bar Widget layout without persisting"
+        },
+        {
           "description": "允许以管理员身份重启应用",
           "type": "string",
           "const": "allow-relaunch-as-admin",
@@ -489,16 +555,34 @@
           "markdownDescription": "允许修复 Game Bar Widget 本机连接配置"
         },
         {
+          "description": "Allow explicitly requesting the applied Game Bar design size",
+          "type": "string",
+          "const": "allow-request-gamebar-layout-size",
+          "markdownDescription": "Allow explicitly requesting the applied Game Bar design size"
+        },
+        {
           "description": "允许恢复急停默认设置",
           "type": "string",
           "const": "allow-reset-counter-strafing-settings",
           "markdownDescription": "允许恢复急停默认设置"
         },
         {
+          "description": "Allow resetting the global HUD layout document",
+          "type": "string",
+          "const": "allow-reset-hud-layout",
+          "markdownDescription": "Allow resetting the global HUD layout document"
+        },
+        {
           "description": "允许重置按键映射",
           "type": "string",
           "const": "allow-reset-key-map",
           "markdownDescription": "允许重置按键映射"
+        },
+        {
+          "description": "允许保存空中加速同步率 HUD 位置与尺寸",
+          "type": "string",
+          "const": "allow-save-air-strafe-sync-hud-bounds",
+          "markdownDescription": "允许保存空中加速同步率 HUD 位置与尺寸"
         },
         {
           "description": "允许保存急停评估 HUD 位置与尺寸",
@@ -519,10 +603,22 @@
           "markdownDescription": "允许保存急停 HUD 位置与尺寸"
         },
         {
+          "description": "允许保存压枪轨迹 HUD 位置与尺寸",
+          "type": "string",
+          "const": "allow-save-recoil-trace-hud-bounds",
+          "markdownDescription": "允许保存压枪轨迹 HUD 位置与尺寸"
+        },
+        {
           "description": "允许主程序同步界面语言到 HUD 与 Game Bar Widget",
           "type": "string",
           "const": "allow-set-app-locale",
           "markdownDescription": "允许主程序同步界面语言到 HUD 与 Game Bar Widget"
+        },
+        {
+          "description": "允许显示空中加速同步率 HUD",
+          "type": "string",
+          "const": "allow-show-air-strafe-sync-hud",
+          "markdownDescription": "允许显示空中加速同步率 HUD"
         },
         {
           "description": "允许显示急停评估 HUD",
@@ -537,6 +633,18 @@
           "markdownDescription": "允许显示急停 HUD"
         },
         {
+          "description": "允许显示压枪轨迹 HUD",
+          "type": "string",
+          "const": "allow-show-recoil-trace-hud",
+          "markdownDescription": "允许显示压枪轨迹 HUD"
+        },
+        {
+          "description": "Allow starting air-strafe sync analysis on the shared Raw Input collector",
+          "type": "string",
+          "const": "allow-start-air-strafe-sync",
+          "markdownDescription": "Allow starting air-strafe sync analysis on the shared Raw Input collector"
+        },
+        {
           "description": "允许开始按键映射捕获",
           "type": "string",
           "const": "allow-start-binding-capture",
@@ -549,10 +657,28 @@
           "markdownDescription": "允许启动急停采集"
         },
         {
+          "description": "Allow starting recoil trace analysis on the shared Raw Input collector",
+          "type": "string",
+          "const": "allow-start-recoil-trace",
+          "markdownDescription": "Allow starting recoil trace analysis on the shared Raw Input collector"
+        },
+        {
+          "description": "Allow stopping air-strafe sync analysis",
+          "type": "string",
+          "const": "allow-stop-air-strafe-sync",
+          "markdownDescription": "Allow stopping air-strafe sync analysis"
+        },
+        {
           "description": "允许停止急停采集",
           "type": "string",
           "const": "allow-stop-counter-strafing",
           "markdownDescription": "允许停止急停采集"
+        },
+        {
+          "description": "Allow stopping recoil trace analysis",
+          "type": "string",
+          "const": "allow-stop-recoil-trace",
+          "markdownDescription": "Allow stopping recoil trace analysis"
         },
         {
           "description": "允许卸载 Game Bar Widget",

@@ -54,7 +54,7 @@ function requestMode(mode: GameDisplayMode) {
           type="button"
           class="group flex min-h-22 items-center gap-3 rounded-lg bg-surface px-4 py-3 text-left transition-[background-color,box-shadow,scale] duration-180 active:scale-[0.96]"
           :class="mode === 'exclusiveFullscreen'
-            ? 'bg-accent/6 shadow-[0_0_0_1px_rgba(74,144,226,0.5),0_4px_12px_rgba(74,144,226,0.1)]'
+            ? 'bg-accent/6 shadow-[0_0_0_1px_rgba(74,144,226,0.45),0_4px_12px_rgba(74,144,226,0.10)]'
             : 'shadow-[0_0_0_1px_rgba(0,0,0,0.07),0_1px_2px_-1px_rgba(0,0,0,0.06),0_2px_4px_rgba(0,0,0,0.04)] hover:bg-elevated hover:shadow-[0_0_0_1px_rgba(0,0,0,0.11),0_3px_8px_rgba(0,0,0,0.06)]'"
           :aria-pressed="mode === 'exclusiveFullscreen'"
           @click="requestMode('exclusiveFullscreen')"
@@ -84,7 +84,7 @@ function requestMode(mode: GameDisplayMode) {
           type="button"
           class="group flex min-h-22 items-center gap-3 rounded-lg bg-surface px-4 py-3 text-left transition-[background-color,box-shadow,scale] duration-180 active:scale-[0.96]"
           :class="mode === 'windowed'
-            ? 'bg-accent/6 shadow-[0_0_0_1px_rgba(74,144,226,0.5),0_4px_12px_rgba(74,144,226,0.1)]'
+            ? 'bg-accent/6 shadow-[0_0_0_1px_rgba(74,144,226,0.45),0_4px_12px_rgba(74,144,226,0.10)]'
             : 'shadow-[0_0_0_1px_rgba(0,0,0,0.07),0_1px_2px_-1px_rgba(0,0,0,0.06),0_2px_4px_rgba(0,0,0,0.04)] hover:bg-elevated hover:shadow-[0_0_0_1px_rgba(0,0,0,0.11),0_3px_8px_rgba(0,0,0,0.06)]'"
           :aria-pressed="mode === 'windowed'"
           @click="requestMode('windowed')"

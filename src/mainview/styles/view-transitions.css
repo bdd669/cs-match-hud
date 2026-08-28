@@ -71,6 +71,18 @@
   transform: translate3d(-6px, 0, 0);
 }
 
+.settings-content {
+  max-width: 48rem;
+}
+
+.settings-content--wide {
+  max-width: 80rem;
+}
+
+.settings-content--animate-width {
+  transition: max-width 280ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
 /* Display mode panel (全屏 ↔ 窗口) */
 .display-mode-panel-enter-active,
 .display-mode-panel-leave-active {

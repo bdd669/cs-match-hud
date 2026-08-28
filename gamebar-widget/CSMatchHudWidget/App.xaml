@@ -4,13 +4,14 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:CSMatchHudWidget">
     <Application.Resources>
+        <FontFamily x:Key="HudFontFamily">Bahnschrift, Segoe UI, Microsoft YaHei UI</FontFamily>
         <Style x:Key="HudStatLabelStyle" TargetType="TextBlock">
             <Setter Property="FontSize" Value="9"/>
             <Setter Property="FontWeight" Value="Medium"/>
             <Setter Property="Foreground" Value="#EBFFFFFF"/>
-            <Setter Property="FontFamily" Value="Segoe UI"/>
+            <Setter Property="FontFamily" Value="{StaticResource HudFontFamily}"/>
             <Setter Property="VerticalAlignment" Value="Bottom"/>
-            <Setter Property="CharacterSpacing" Value="50"/>
+            <Setter Property="CharacterSpacing" Value="30"/>
         </Style>
         <Style x:Key="HudStatLabelShadowStyle" TargetType="TextBlock" BasedOn="{StaticResource HudStatLabelStyle}">
             <Setter Property="Foreground" Value="#D9000000"/>
@@ -24,7 +25,7 @@
             <Setter Property="FontSize" Value="10"/>
             <Setter Property="FontWeight" Value="Bold"/>
             <Setter Property="Foreground" Value="#E6F8FAFC"/>
-            <Setter Property="FontFamily" Value="Consolas"/>
+            <Setter Property="FontFamily" Value="{StaticResource HudFontFamily}"/>
             <Setter Property="VerticalAlignment" Value="Bottom"/>
         </Style>
         <Style x:Key="HudStatValueShadowStyle" TargetType="TextBlock" BasedOn="{StaticResource HudStatValueStyle}">
@@ -39,7 +40,7 @@
             <Setter Property="FontSize" Value="22"/>
             <Setter Property="FontWeight" Value="Bold"/>
             <Setter Property="HorizontalAlignment" Value="Center"/>
-            <Setter Property="FontFamily" Value="Segoe UI"/>
+            <Setter Property="FontFamily" Value="{StaticResource HudFontFamily}"/>
             <Setter Property="CharacterSpacing" Value="80"/>
         </Style>
         <Style x:Key="HudComboLabelGlowStyle" TargetType="TextBlock" BasedOn="{StaticResource HudComboLabelStyle}">
@@ -63,7 +64,7 @@
             <Setter Property="FontWeight" Value="SemiBold"/>
             <Setter Property="HorizontalAlignment" Value="Center"/>
             <Setter Property="Foreground" Value="#E0F8FAFC"/>
-            <Setter Property="FontFamily" Value="Consolas"/>
+            <Setter Property="FontFamily" Value="{StaticResource HudFontFamily}"/>
             <Setter Property="Margin" Value="0,0,0,0"/>
         </Style>
         <Style x:Key="HudComboMetaShadowStyle" TargetType="TextBlock" BasedOn="{StaticResource HudComboMetaStyle}">

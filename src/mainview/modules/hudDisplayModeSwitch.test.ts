@@ -50,6 +50,28 @@ describe('HUD display mode switching', () => {
     ])?.moduleIds).toEqual(['counter-strafing']);
   });
 
+  it('keeps module lifecycle operations independent on a shared collector', async () => {
+    const firstStop = vi.fn(async () => ({ ok: true as const }));
+    const secondStop = vi.fn(async () => ({ ok: true as const }));
+    const hide = vi.fn(async () => ({ ok: true as const }));
+    const first = moduleDefinition('counter-strafing', true, firstStop);
+    const second = moduleDefinition('recoil-trace', true, secondStop);
+    first.controller.hideDesktopOverlays = hide;
+    second.controller.hideDesktopOverlays = hide;
+
+    expect(createPendingHudDisplayModeSwitch('windowed', [first, second])?.moduleIds)
+      .toEqual(['counter-strafing', 'recoil-trace']);
+    await expect(stopHudModulesForDisplayModeSwitch(
+      ['counter-strafing', 'recoil-trace'],
+      [first, second],
+    )).resolves.toEqual({ ok: true, failedModuleIds: [] });
+    expect(firstStop).toHaveBeenCalledOnce();
+    expect(secondStop).toHaveBeenCalledOnce();
+    await expect(hideHudModuleDesktopOverlays([first, second]))
+      .resolves.toEqual({ ok: true, failedModuleIds: [] });
+    expect(hide).toHaveBeenCalledTimes(2);
+  });
+
   it('reports rejected and unsuccessful stops without committing a mode', async () => {
     const failed = moduleDefinition(
       'counter-strafing',
@@ -60,7 +82,7 @@ describe('HUD display mode switching', () => {
       .resolves.toEqual({ ok: false, failedModuleIds: ['counter-strafing'] });
   });
 
-  it('stops all requested HUDs concurrently', async () => {
+  it('stops requested HUDs in order so collector teardown stays deterministic', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const stop = vi.fn(async () => {

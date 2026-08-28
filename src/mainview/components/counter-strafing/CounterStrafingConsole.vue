@@ -2,6 +2,7 @@
 import {
   AppWindow,
   Eraser,
+  LayoutDashboard,
   Monitor,
   Play,
   Power,
@@ -22,6 +23,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   openHudDisplaySettings: [];
+  openHudLayoutSettings: [];
   chooseDisplayMode: [];
 }>();
 
@@ -121,10 +123,20 @@ async function toggleListening() {
             {{
               environment.hudHost.value === 'gameBarWidget'
                 ? l('设置 Game Bar 中两张图表的内容、顺序与样式', 'Configure chart content, order, and style in Game Bar')
-                : l('管理两个桌面悬浮窗，并统一调整 HUD 内容与样式', 'Manage both desktop overlays and their shared content and style')
+                : l('统一调整 HUD 内容与样式；位置、锁定和显示请到 HUD 布局', 'Adjust HUD content and style; use HUD layout for position, lock, and visibility')
             }}
           </p>
         </div>
+        <div class="flex shrink-0 items-center gap-2">
+          <button
+            v-if="environment.hudHost.value === 'desktopOverlay'"
+            type="button"
+            class="inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-[10px] font-medium text-fg-secondary transition-[background-color,color,scale] duration-150 hover:bg-elevated hover:text-fg active:scale-[0.96]"
+            @click="emit('openHudLayoutSettings')"
+          >
+            <LayoutDashboard class="size-3.5" aria-hidden="true" />
+            {{ l('HUD 布局', 'HUD layout') }}
+          </button>
         <span
           v-if="environment.hudHost.value"
           class="inline-flex min-h-7 shrink-0 items-center gap-1.5 rounded-full bg-surface px-2.5 text-[10px] font-medium text-fg-muted shadow-[0_0_0_1px_rgb(15_23_42/0.06)]"
@@ -136,6 +148,7 @@ async function toggleListening() {
           />
           {{ environment.hudHost.value === 'gameBarWidget' ? l('全屏模式', 'Fullscreen') : l('无边框 / 窗口化', 'Borderless / windowed') }}
         </span>
+        </div>
       </header>
 
       <div>

@@ -21,7 +21,6 @@ import {
   relaunchAsAdmin,
   resetKeyMap,
   resetCounterStrafingSettings,
-  removeCounterStrafingGsiConfig,
   saveCounterStrafingSettings,
   showCounterStrafingAssessmentHud,
   showCounterStrafingHud,
@@ -49,7 +48,14 @@ import {
   refreshCounterStrafingRuntimeState,
 } from './useCounterStrafingRuntimeState';
 
-const BINDING_ROLES: BindingRole[] = ['forward', 'back', 'left', 'right', 'crouch', 'fire'];
+const BINDING_ROLES: BindingRole[] = [
+  'forward',
+  'back',
+  'left',
+  'right',
+  'crouch',
+  'fire',
+];
 
 const INPUT_LISTEN_ADMIN_HINT = '以管理员身份运行';
 
@@ -100,6 +106,8 @@ export function useCounterStrafing() {
     right: l('右移', 'Right'),
     crouch: l('蹲', 'Crouch'),
     fire: l('开火', 'Fire'),
+    jumpPrimary: l('跳跃主绑定', 'Jump primary'),
+    jumpSecondary: l('跳跃副绑定', 'Jump secondary'),
   }));
 
   let settingsPersistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -157,9 +165,6 @@ export function useCounterStrafing() {
     error.value = null;
     try {
       await applySettings({ gsiEnhancementEnabled: enabled });
-      if (!enabled) {
-        gsiStatus.value = await removeCounterStrafingGsiConfig();
-      }
     } catch (e) {
       error.value = localizeErrorMessage(e);
     } finally {
@@ -340,11 +345,15 @@ export function useCounterStrafing() {
     opBusy.value = true;
     clearError();
     try {
-      if (snapshot.value.capturingBinding) {
-        snapshot.value = await cancelBindingCapture();
+      if (settingsPersistTimer) {
+        clearTimeout(settingsPersistTimer);
+        settingsPersistTimer = null;
+        await persistSettings();
       }
-      snapshot.value = await startBindingCapture(role);
-      settings.value = mergeCounterStrafingSettings(await loadCounterStrafingSettings());
+      if (snapshot.value.capturingBinding) {
+        applyCounterStrafingShootingSnapshot(await cancelBindingCapture());
+      }
+      applyCounterStrafingShootingSnapshot(await startBindingCapture(role));
     } catch (e) {
       setInputListenError(e);
     } finally {
@@ -353,7 +362,7 @@ export function useCounterStrafing() {
   }
 
   async function cancelCapture() {
-    snapshot.value = await cancelBindingCapture();
+    applyCounterStrafingShootingSnapshot(await cancelBindingCapture());
   }
 
   async function restoreAllDefaults() {
@@ -364,8 +373,10 @@ export function useCounterStrafing() {
       settings.value = mergeCounterStrafingSettings(await loadCounterStrafingSettings());
       await refreshAssessment();
       showToast(l('已恢复默认设置', 'Defaults restored'));
+      return true;
     } catch (e) {
       error.value = localizeErrorMessage(e);
+      return false;
     } finally {
       opBusy.value = false;
     }
@@ -386,6 +397,7 @@ export function useCounterStrafing() {
     error.value = null;
     try {
       snapshot.value = await resetKeyMap();
+      applyCounterStrafingShootingSnapshot(snapshot.value);
       settings.value = mergeCounterStrafingSettings(await loadCounterStrafingSettings());
     } catch (e) {
       error.value = localizeErrorMessage(e);

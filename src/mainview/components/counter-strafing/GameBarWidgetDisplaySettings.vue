@@ -14,47 +14,46 @@ const settings = props.cs.settings;
 const switchTrackClass =
   'relative inline-block h-5 w-9 shrink-0 rounded-full bg-slate-300 transition-colors duration-150 after:absolute after:top-0.5 after:left-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:shadow-sm after:transition-transform after:duration-150 peer-checked:bg-accent peer-checked:after:translate-x-4 peer-focus-visible:ring-2 peer-focus-visible:ring-accent/40 peer-disabled:opacity-50';
 
-const dualChartMode = computed(
-  () => settings.value.gamebarShowAssessmentChart && settings.value.gamebarShowShootingChart,
-);
+const widget = computed(() => settings.value.gameBarWidget);
+const showAssessment = computed(() => widget.value.showAssessmentChart);
+const showShooting = computed(() => widget.value.showShootingChart);
+const assessmentOnTop = computed(() => widget.value.assessmentOnTop);
+const dualChartMode = computed(() => showAssessment.value && showShooting.value);
 
-const assessmentRatio = computed(() =>
-  Math.round(settings.value.gamebarAssessmentRatio * 100),
-);
+const assessmentRatioValue = computed(() => widget.value.assessmentRatio);
+const assessmentRatio = computed(() => Math.round(assessmentRatioValue.value * 100));
 
 const shootingRatio = computed(() => 100 - assessmentRatio.value);
 
 function patchShowAssessment(checked: boolean) {
-  if (!checked && !settings.value.gamebarShowShootingChart) {
-    void props.cs.applySettings({
-      gamebarShowAssessmentChart: true,
-      gamebarShowShootingChart: true,
-    });
-    return;
-  }
-  void props.cs.applySettings({ gamebarShowAssessmentChart: checked });
+  patchWidget({ showAssessmentChart: checked || !showShooting.value });
 }
 
 function patchShowShooting(checked: boolean) {
-  if (!checked && !settings.value.gamebarShowAssessmentChart) {
-    void props.cs.applySettings({
-      gamebarShowAssessmentChart: true,
-      gamebarShowShootingChart: true,
-    });
-    return;
-  }
-  void props.cs.applySettings({ gamebarShowShootingChart: checked });
+  patchWidget({ showShootingChart: checked || !showAssessment.value });
 }
 
-function patchAssessmentOnTop(assessmentOnTop: boolean) {
-  void props.cs.applySettings({ gamebarAssessmentOnTop: assessmentOnTop });
+function patchAssessmentOnTop(onTop: boolean) {
+  patchWidget({ assessmentOnTop: onTop });
 }
 
 function patchAssessmentRatio(raw: string) {
   const value = Number(raw);
   if (!Number.isFinite(value)) return;
   const clamped = Math.min(0.95, Math.max(0.05, value));
-  void props.cs.applySettings({ gamebarAssessmentRatio: clamped }, { debounceMs: 120 });
+  patchWidget({ assessmentRatio: clamped }, 120);
+}
+
+function patchWidget(
+  patch: Partial<typeof widget.value>,
+  debounceMs = 0,
+) {
+  void props.cs.applySettings({
+    gameBarWidget: {
+      ...widget.value,
+      ...patch,
+    },
+  }, debounceMs ? { debounceMs } : undefined);
 }
 </script>
 
@@ -74,7 +73,7 @@ function patchAssessmentRatio(raw: string) {
           </span>
         </div>
         <p class="mt-1 text-pretty text-[10px] leading-relaxed text-fg-muted">
-          {{ l('选择图表，并设置它们在 Game Bar 中的上下顺序与高度。', 'Choose charts and arrange their order and height in Game Bar.') }}
+          {{ l('选择图表，并设置它们在小组件中的上下顺序与高度。', 'Choose charts and arrange their order and height in the Widget.') }}
         </p>
       </header>
 
@@ -94,7 +93,7 @@ function patchAssessmentRatio(raw: string) {
               <input
                 type="checkbox"
                 class="peer sr-only"
-                :checked="settings.gamebarShowAssessmentChart"
+                :checked="showAssessment"
                 :aria-label="l('显示急停图表', 'Show counter-strafe chart')"
                 @change="patchShowAssessment(($event.target as HTMLInputElement).checked)"
               />
@@ -116,7 +115,7 @@ function patchAssessmentRatio(raw: string) {
               <input
                 type="checkbox"
                 class="peer sr-only"
-                :checked="settings.gamebarShowShootingChart"
+                :checked="showShooting"
                 :aria-label="l('显示开枪稳定直方图', 'Show shooting stability histogram')"
                 @change="patchShowShooting(($event.target as HTMLInputElement).checked)"
               />
@@ -147,9 +146,9 @@ function patchAssessmentRatio(raw: string) {
               <button
                 type="button"
                 class="inline-flex min-h-10 cursor-pointer items-center justify-center rounded-md px-2 text-[11px] font-medium transition-[background-color,box-shadow,color,scale] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35 active:not-disabled:scale-[0.96] disabled:cursor-not-allowed"
-                :class="settings.gamebarAssessmentOnTop ? 'bg-surface text-accent shadow-[0_1px_3px_rgb(15_23_42/0.10)]' : 'text-fg-muted hover:bg-surface/70 hover:text-fg-secondary'"
+                :class="assessmentOnTop ? 'bg-surface text-accent shadow-[0_1px_3px_rgb(15_23_42/0.10)]' : 'text-fg-muted hover:bg-surface/70 hover:text-fg-secondary'"
                 :disabled="!dualChartMode"
-                :aria-pressed="settings.gamebarAssessmentOnTop"
+                :aria-pressed="assessmentOnTop"
                 @click="patchAssessmentOnTop(true)"
               >
                 {{ l('急停在上', 'Counter-strafing first') }}
@@ -157,9 +156,9 @@ function patchAssessmentRatio(raw: string) {
               <button
                 type="button"
                 class="inline-flex min-h-10 cursor-pointer items-center justify-center rounded-md px-2 text-[11px] font-medium transition-[background-color,box-shadow,color,scale] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35 active:not-disabled:scale-[0.96] disabled:cursor-not-allowed"
-                :class="!settings.gamebarAssessmentOnTop ? 'bg-surface text-accent shadow-[0_1px_3px_rgb(15_23_42/0.10)]' : 'text-fg-muted hover:bg-surface/70 hover:text-fg-secondary'"
+                :class="!assessmentOnTop ? 'bg-surface text-accent shadow-[0_1px_3px_rgb(15_23_42/0.10)]' : 'text-fg-muted hover:bg-surface/70 hover:text-fg-secondary'"
                 :disabled="!dualChartMode"
-                :aria-pressed="!settings.gamebarAssessmentOnTop"
+                :aria-pressed="!assessmentOnTop"
                 @click="patchAssessmentOnTop(false)"
               >
                 {{ l('开枪在上', 'Shooting first') }}
@@ -180,8 +179,8 @@ function patchAssessmentRatio(raw: string) {
                 step="0.01"
                 class="widget-ratio-slider relative top-1 block w-full"
                 :disabled="!dualChartMode"
-                :value="settings.gamebarAssessmentRatio"
-                :style="{ '--ratio-pct': `${((settings.gamebarAssessmentRatio - 0.05) / 0.9) * 100}%` }"
+                :value="assessmentRatioValue"
+                :style="{ '--ratio-pct': `${((assessmentRatioValue - 0.05) / 0.9) * 100}%` }"
                 :aria-label="l('急停图表与开枪图表高度占比', 'Counter-strafing and shooting chart height split')"
                 @input="patchAssessmentRatio(($event.target as HTMLInputElement).value)"
                 @change="patchAssessmentRatio(($event.target as HTMLInputElement).value)"

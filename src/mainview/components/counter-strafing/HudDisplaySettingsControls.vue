@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { SlidersHorizontal } from 'lucide-vue-next';
 import {
+  clampHudBackgroundColor,
   clampHudChartOpacity,
   clampHudLineStrokeWidth,
   clampHudStatTextScale,
@@ -16,6 +17,7 @@ import {
 import type { useCounterStrafing } from '../../composables/useCounterStrafing';
 import type { AssessmentChartType } from '@core/counter-strafing/types';
 import AssessmentChartStyleControls from './AssessmentChartStyleControls.vue';
+import HudBackgroundColorField from './HudBackgroundColorField.vue';
 import { computed } from 'vue';
 import { localize as l } from '../../i18n';
 
@@ -70,6 +72,20 @@ function patchShootingOpacity(raw: string) {
   if (!Number.isFinite(value)) return;
   void props.cs.applySettings(
     { hudShootingChartOpacity: clampHudChartOpacity(value) },
+    { debounceMs: 120 },
+  );
+}
+
+function patchAssessmentBackground(value: string) {
+  void props.cs.applySettings(
+    { hudAssessmentBackgroundColor: clampHudBackgroundColor(value) },
+    { debounceMs: 120 },
+  );
+}
+
+function patchShootingBackground(value: string) {
+  void props.cs.applySettings(
+    { hudShootingBackgroundColor: clampHudBackgroundColor(value) },
     { debounceMs: 120 },
   );
 }
@@ -264,6 +280,24 @@ function pct(value: number, min: number, max: number): string {
             @change="patchShootingOpacity(($event.target as HTMLInputElement).value)"
           />
         </div>
+        </div>
+      </div>
+
+      <div class="mt-3 border-t border-border-subtle pt-3">
+        <p class="mb-2 text-[10px] font-medium text-fg-muted">{{ l('背景', 'Background') }}</p>
+        <div class="grid gap-x-6 gap-y-3 sm:grid-cols-2">
+          <HudBackgroundColorField
+            :model-value="settings.hudAssessmentBackgroundColor"
+            :label="l('急停背景', 'Counter-strafe background')"
+            :disabled="disabled"
+            @update:model-value="patchAssessmentBackground"
+          />
+          <HudBackgroundColorField
+            :model-value="settings.hudShootingBackgroundColor"
+            :label="l('开枪背景', 'Shooting stability background')"
+            :disabled="disabled"
+            @update:model-value="patchShootingBackground"
+          />
         </div>
       </div>
     </div>

@@ -1057,6 +1057,9 @@ fn binding_to_source(binding: &InputBinding) -> InputSource {
     match binding {
         InputBinding::Keyboard { vk, .. } => InputSource::Keyboard(*vk),
         InputBinding::Mouse { button, .. } => InputSource::Mouse(*button),
+        InputBinding::Wheel { .. } | InputBinding::Disabled { .. } => {
+            InputSource::Keyboard(u16::MAX)
+        }
     }
 }
 
@@ -1544,6 +1547,7 @@ mod tests {
             right: InputBinding::keyboard(0x4C, "L"),
             crouch: InputBinding::keyboard(0x10, "Shift"),
             fire: InputBinding::keyboard(0x20, "Space"),
+            ..CounterStrafingKeyMap::default()
         };
         let mut engine = CounterStrafingEngine::new(s);
         engine.handle_event(evt(kb(0x4A), true, 0.0));

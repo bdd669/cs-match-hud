@@ -1,6 +1,6 @@
 # Game Bar 小组件（CS 对局 HUD）
 
-独立于主程序的 UWP Xbox Game Bar Widget，通过本机 HTTP 接口读取急停评估与开枪稳定快照。
+独立于主程序的 UWP Xbox Game Bar Widget，通过本机 HTTP 接口读取急停评估、开枪稳定、压枪轨迹与空中加速同步率快照。
 
 ## 用户安装（推荐）
 
@@ -96,6 +96,10 @@ cd gamebar-widget
 3. 按 `Win+G` 打开 Xbox Game Bar
 4. 在小组件库中找到「**CS 对局 HUD**」，点击固定（Pin）
 
+Widget 使用固定 **360×236 逻辑画布**。用户可以调整 Game Bar 窗口大小；整块设计画布按 `Uniform` 等比缩放并居中留边。分辨率、DPI 或窗口尺寸只改变整体缩放，不会改写模块布局。主程序「HUD 布局」页使用同一坐标与同一变换；Widget 上报的运行时尺寸只用于外框预览，不会写回布局。
+
+在主程序「HUD 布局」中可在该窗口内自由移动和缩放三个顶层模块（急停 HUD、压枪轨迹、空中加速同步率）。「标准堆叠」只是模板。要贴游戏屏幕四角请用桌面悬浮 HUD。空白区域不拦截点击。
+
 ## 卸载
 
 ```powershell
@@ -115,5 +119,6 @@ cd gamebar-widget
 ## 与主程序的耦合
 
 - HTTP：`GET /snapshot` JSON 契约（camelCase）；默认 `127.0.0.1:39291`，端口冲突时主程序自动选用 `39291-39300` 并写入 `%LOCALAPPDATA%\CSMatchHud\gamebar-widget\ipc-port.json`，Widget 自动发现
+- 布局：固定 360×236 逻辑画布；IPC 同时下发顶层 `frames`（绝对矩形，新 Widget）与旧 4 模块 `modules`（兼容旧 Widget）。`POST /widget-runtime` 回报布局 revision、实际窗口尺寸、DPI、固定状态、点击穿透与平台限制，运行时尺寸只读，不参与持久化。`POST /widget-layout` 仅保留给旧 Widget 兼容
 - 安装/更新：由主程序 Tauri commands 代管（`get_gamebar_widget_status`、`check_gamebar_widget_update`、`install_or_update_gamebar_widget`）
 - 更新发现：读取 GitHub latest release 中的 Widget zip 附件名；下载优先 Lunaris `cs-match-hud-widget`，失败回退 GitHub Release 附件

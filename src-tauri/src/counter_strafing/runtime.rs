@@ -1,48 +1,95 @@
 use super::hud_window;
 use crate::counter_strafing::assessment_engine::CounterStrafingAssessmentEngine;
 use crate::counter_strafing::engine::{mouse_label, vk_label, CounterStrafingEngine};
-use crate::counter_strafing::gsi::{GsiDecision, GsiIgnoreReason, GsiService};
+use crate::counter_strafing::gsi::{GsiDecision, GsiIgnoreReason, GsiInputReader, GsiSupervisor};
+use crate::counter_strafing::hud_layout::{
+    anchor_origin, gamebar_modules_for_legacy_widget, normalize_document, sync_legacy_layout_cache,
+    DesktopHudPlacement, GameBarLayoutSizeRequest, HudDesktopGeometryEvent, HudLayoutDocumentV3,
+    HudLayoutService,
+};
+use crate::counter_strafing::input_analysis::SharedInputAnalysis;
 use crate::counter_strafing::ipc_server;
 use crate::counter_strafing::settings::{
     load_counter_strafing_settings, save_counter_strafing_settings,
+    save_counter_strafing_settings_if_current,
 };
+use crate::counter_strafing::thread_join::{join_with_timeout, lock_with_timeout};
 use crate::counter_strafing::types::{
     apply_hud_display_to_assessment_snapshot, apply_hud_display_to_snapshot,
     clamp_gamebar_assessment_ratio, gamebar_layout_from_settings, normalize_gamebar_layout,
-    BindingRole, CounterStrafingAssessmentRecord, CounterStrafingAssessmentSnapshot,
-    CounterStrafingSessionDataSnapshot, CounterStrafingSettings, CounterStrafingSnapshot,
-    GameBarIpcSnapshot, GsiStatus, HudAnchor, InputBinding, InputEvent, InputSource,
-    SampleContextMode, ShootingErrorRecord, ShootingHudIpcSnapshot,
+    AirStrafeSyncRecord, AirStrafeSyncSnapshot, BindingRole, CounterStrafingAssessmentRecord,
+    CounterStrafingAssessmentSnapshot, CounterStrafingSessionDataSnapshot, CounterStrafingSettings,
+    CounterStrafingSnapshot, GameBarIpcSnapshot, GameBarWidgetLayout, GsiStatus, HudAnchor,
+    HudLayoutMode, InputBinding, InputEvent, InputSource, RawInputDiagnostics, RawInputEvent,
+    RawInputKind, RecoilTraceRecord, RecoilTraceSnapshot, SampleContextMode, ShootingErrorRecord,
+    ShootingHudIpcSnapshot, WidgetRuntimeSnapshot,
 };
 use crate::counter_strafing::win_input::{self, InputListener, ScreenRect};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 pub const HUD_WINDOW_LABEL: &str = "counter-strafing-hud";
 pub const ASSESSMENT_HUD_WINDOW_LABEL: &str = "counter-strafing-assessment-hud";
+pub const RECOIL_HUD_WINDOW_LABEL: &str = "recoil-trace-hud";
+pub const AIR_SYNC_HUD_WINDOW_LABEL: &str = "air-strafe-sync-hud";
 const HUD_LOCATE_EVENT: &str = "counter-strafing-hud-locate";
 const HUD_WIDTH: f64 = 360.0;
 const HUD_HEIGHT: f64 = 116.0;
-const HUD_MAX_WIDTH: f64 = 960.0;
-const HUD_MAX_HEIGHT: f64 = 480.0;
+const HUD_MAX_WIDTH: f64 = 1920.0;
+const HUD_MAX_HEIGHT: f64 = 1080.0;
 const ASSESSMENT_HUD_WIDTH: f64 = HUD_WIDTH;
 const ASSESSMENT_HUD_HEIGHT: f64 = HUD_HEIGHT;
 const HUD_MARGIN: i32 = 12;
 const HUD_STACK_GAP: i32 = 4;
 const SNAPSHOT_EMIT_INTERVAL: Duration = Duration::from_millis(200);
 const SNAPSHOT_STATS_COALESCE: Duration = Duration::from_millis(16);
-const MAX_EVENT_BATCH: usize = 8;
+const ANALYSIS_LIVE_EMIT_INTERVAL: Duration = Duration::from_millis(33);
+const MAX_EVENT_BATCH: usize = 512;
+const INPUT_EVENT_BATCH_WINDOW: Duration = Duration::from_millis(1);
+const INPUT_ANALYSIS_TICK_INTERVAL: Duration = Duration::from_millis(8);
+const INPUT_ANALYSIS_CONTEXT_REFRESH: Duration = Duration::from_millis(50);
+const COUNTER_MAINTENANCE_INTERVAL: Duration = Duration::from_millis(50);
 const GSI_CONFIRM_DELAY: Duration = Duration::from_millis(80);
 const REALTIME_RECORD_TAIL: usize = 64;
+const REALTIME_RECOIL_TRACE_TAIL: usize = 8;
+const REALTIME_AIR_SYNC_TAIL: usize = 16;
+const HUD_GEOMETRY_EMIT_INTERVAL: Duration = Duration::from_millis(33);
+const HUD_BOUNDS_PERSIST_DEBOUNCE: Duration = Duration::from_millis(180);
+const HUD_BOUNDS_SUPPRESS_HOLD: Duration = Duration::from_millis(80);
+const HUD_DESKTOP_GEOMETRY_EVENT: &str = "hud-desktop-geometry";
 
 fn should_configure_gsi_on_recording_start(
     settings: &CounterStrafingSettings,
     status: &GsiStatus,
 ) -> bool {
     settings.gsi_enhancement_enabled && !status.configured
+}
+
+fn settings_differ_only_by_input_filter(
+    previous: &CounterStrafingSettings,
+    next: &CounterStrafingSettings,
+) -> bool {
+    if previous.gsi_enhancement_enabled == next.gsi_enhancement_enabled {
+        return false;
+    }
+    let (Ok(mut previous), Ok(mut next)) =
+        (serde_json::to_value(previous), serde_json::to_value(next))
+    else {
+        return false;
+    };
+    let Some(previous) = previous.as_object_mut() else {
+        return false;
+    };
+    let Some(next) = next.as_object_mut() else {
+        return false;
+    };
+    previous.remove("gsiEnhancementEnabled");
+    next.remove("gsiEnhancementEnabled");
+    previous == next
 }
 
 fn clamp_hud_width(width: f64) -> f64 {
@@ -123,23 +170,66 @@ fn capture_assessment_hud_bounds_from_window_if_missing(
 
 const MIN_RECV_TIMEOUT: Duration = Duration::from_millis(1);
 const MAX_RECV_TIMEOUT: Duration = Duration::from_millis(50);
+const COLLECTOR_STOP_JOIN_TIMEOUT: Duration = Duration::from_millis(400);
+const PENDING_COLLECTOR_STOP_TIMEOUT: Duration = Duration::from_secs(1);
+const INNER_LOCK_WAIT: Duration = Duration::from_millis(500);
+const INNER_LOCK_SLICE: Duration = Duration::from_millis(10);
+const COLLECTOR_LIFECYCLE_WAIT: Duration = Duration::from_millis(800);
+const ANALYSIS_LOCK_WAIT: Duration = Duration::from_millis(400);
+const STOP_SLOW_LOG: Duration = Duration::from_millis(50);
 
-#[derive(Default)]
 pub struct CounterStrafingRuntime {
     inner: Mutex<RuntimeInner>,
+    collector_lifecycle: Mutex<()>,
+    pending_collector_stop: Mutex<Option<JoinHandle<()>>>,
     ipc_connection: ipc_server::IpcConnectionTracker,
+    gsi_supervisor: GsiSupervisor,
+    hud_layout_service: HudLayoutService,
+    filter_persist_generation: Arc<AtomicU64>,
+    suppress_bounds_persist: Arc<AtomicBool>,
+    last_geometry_emit: Mutex<HashMap<String, Instant>>,
+    bounds_persist_generation: Mutex<HashMap<String, u64>>,
+    last_gamebar_ipc_snapshot: Mutex<GameBarIpcSnapshot>,
+}
+
+impl Default for CounterStrafingRuntime {
+    fn default() -> Self {
+        let gsi_supervisor = GsiSupervisor::default();
+        let hud_layout_service = HudLayoutService::default();
+        let inner = RuntimeInner {
+            gsi: gsi_supervisor.reader(),
+            hud_layout: HudLayoutDocumentV3::default(),
+            ..RuntimeInner::default()
+        };
+        Self {
+            inner: Mutex::new(inner),
+            collector_lifecycle: Mutex::new(()),
+            pending_collector_stop: Mutex::new(None),
+            ipc_connection: ipc_server::IpcConnectionTracker::default(),
+            gsi_supervisor,
+            hud_layout_service,
+            filter_persist_generation: Arc::new(AtomicU64::new(0)),
+            suppress_bounds_persist: Arc::new(AtomicBool::new(false)),
+            last_geometry_emit: Mutex::new(HashMap::new()),
+            bounds_persist_generation: Mutex::new(HashMap::new()),
+            last_gamebar_ipc_snapshot: Mutex::new(GameBarIpcSnapshot::default()),
+        }
+    }
 }
 
 #[derive(Default)]
 struct RuntimeInner {
     locale: String,
-    active: bool,
-    listening: bool,
+    counter_strafing_listening: bool,
+    recoil_trace_listening: bool,
+    air_strafe_sync_listening: bool,
     hud_visible: bool,
     assessment_hud_visible: bool,
     settings: CounterStrafingSettings,
     engine: Option<CounterStrafingEngine>,
     assessment_engine: Option<CounterStrafingAssessmentEngine>,
+    input_analysis: Option<SharedInputAnalysis>,
+    collector_control: Option<Arc<CollectorControl>>,
     retained_snapshot: Option<CounterStrafingSnapshot>,
     retained_assessment_snapshot: Option<CounterStrafingAssessmentSnapshot>,
     input: Option<InputListener>,
@@ -148,20 +238,190 @@ struct RuntimeInner {
     last_snapshot_emit: Option<Instant>,
     last_assessment_snapshot_emit: Option<Instant>,
     capturing_binding: Option<BindingRole>,
-    capture_only_input: bool,
+    binding_capture_started_at: f64,
     ipc_server: Option<ipc_server::IpcSupervisor>,
     snapshot_signal: Option<ipc_server::SnapshotSignal>,
-    gsi: GsiService,
+    ipc_stream_queue: ipc_server::IpcStreamQueue,
+    gsi: GsiInputReader,
     context_mode: SampleContextMode,
     context_generation: u64,
+    widget_runtime: WidgetRuntimeSnapshot,
+    input_diagnostics: RawInputDiagnostics,
+    hud_layout: HudLayoutDocumentV3,
+    pending_gamebar_size_request: Option<GameBarLayoutSizeRequest>,
+    last_recoil_live_emit: Option<Instant>,
+    last_air_sync_live_emit: Option<Instant>,
+    last_recoil_revision: u64,
+    last_air_sync_revision: u64,
+    last_recoil_record_timestamp: u64,
+    last_air_sync_record_timestamp: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RuntimeModule {
+    CounterStrafing,
+    RecoilTrace,
+    AirStrafeSync,
+}
+
+struct StopModuleOutcome {
+    snapshot: CounterStrafingSnapshot,
+    assessment: CounterStrafingAssessmentSnapshot,
+    recoil: RecoilTraceSnapshot,
+    air: AirStrafeSyncSnapshot,
+}
+
+fn log_stop_stage(stage: &str, started: Instant) {
+    let elapsed = started.elapsed();
+    if elapsed >= STOP_SLOW_LOG {
+        eprintln!(
+            "[raw-input-hub] stop {stage} took {}ms",
+            elapsed.as_millis()
+        );
+    }
+}
+
+fn apply_analysis_module_listening(
+    analysis: Option<&SharedInputAnalysis>,
+    module: RuntimeModule,
+    listening: bool,
+) {
+    let Some(analysis) = analysis else {
+        return;
+    };
+    match module {
+        RuntimeModule::CounterStrafing => {}
+        RuntimeModule::RecoilTrace => analysis.set_recoil_enabled(listening),
+        RuntimeModule::AirStrafeSync => analysis.set_air_sync_enabled(listening),
+    }
+}
+
+fn try_apply_analysis_module_listening(
+    analysis: Option<&SharedInputAnalysis>,
+    module: RuntimeModule,
+    listening: bool,
+    timeout: Duration,
+) -> Result<(), String> {
+    let Some(analysis) = analysis else {
+        return Ok(());
+    };
+    match module {
+        RuntimeModule::CounterStrafing => Ok(()),
+        RuntimeModule::RecoilTrace => analysis.try_set_recoil_enabled(listening, timeout),
+        RuntimeModule::AirStrafeSync => analysis.try_set_air_sync_enabled(listening, timeout),
+    }
+}
+
+fn runtime_module_listening(inner: &RuntimeInner, module: RuntimeModule) -> bool {
+    match module {
+        RuntimeModule::CounterStrafing => inner.counter_strafing_listening,
+        RuntimeModule::RecoilTrace => inner.recoil_trace_listening,
+        RuntimeModule::AirStrafeSync => inner.air_strafe_sync_listening,
+    }
+}
+
+fn any_runtime_module_listening(inner: &RuntimeInner) -> bool {
+    inner.counter_strafing_listening
+        || inner.recoil_trace_listening
+        || inner.air_strafe_sync_listening
+}
+
+fn has_shared_analysis_collector(inner: &RuntimeInner) -> bool {
+    inner.collector_control.is_some()
+}
+
+fn retain_input_diagnostics(inner: &mut RuntimeInner) {
+    if let Some(input) = inner.input.as_ref() {
+        inner.input_diagnostics = input.diagnostics().snapshot();
+    }
+}
+
+fn set_runtime_module_listening(inner: &mut RuntimeInner, module: RuntimeModule, listening: bool) {
+    match module {
+        RuntimeModule::CounterStrafing => inner.counter_strafing_listening = listening,
+        RuntimeModule::RecoilTrace => inner.recoil_trace_listening = listening,
+        RuntimeModule::AirStrafeSync => inner.air_strafe_sync_listening = listening,
+    }
+    if let Some(control) = inner.collector_control.as_ref() {
+        match module {
+            RuntimeModule::CounterStrafing => control
+                .counter_strafing_enabled
+                .store(listening, Ordering::Release),
+            RuntimeModule::RecoilTrace => {
+                control.recoil_enabled.store(listening, Ordering::Release)
+            }
+            RuntimeModule::AirStrafeSync => {
+                control.air_sync_enabled.store(listening, Ordering::Release)
+            }
+        }
+    }
+    if let Some(input) = inner.input.as_ref() {
+        input.set_mouse_move_enabled(
+            inner.recoil_trace_listening || inner.air_strafe_sync_listening,
+        );
+    }
+}
+
+fn runtime_module_hud_visibility(
+    inner: &mut RuntimeInner,
+    module: RuntimeModule,
+    show_hud: bool,
+) -> (bool, bool, bool, bool) {
+    let mut visibility = (false, false, false, false);
+    match module {
+        RuntimeModule::CounterStrafing => {
+            inner.hud_visible =
+                show_hud && desktop_layout_visible(&inner.hud_layout, "shooting-error");
+            inner.assessment_hud_visible = show_hud
+                && desktop_layout_visible(&inner.hud_layout, "counter-strafing-assessment");
+            visibility.0 = inner.hud_visible;
+            visibility.1 = inner.assessment_hud_visible;
+        }
+        RuntimeModule::RecoilTrace => {
+            visibility.2 = show_hud && desktop_layout_visible(&inner.hud_layout, "recoil-trace");
+        }
+        RuntimeModule::AirStrafeSync => {
+            visibility.3 = show_hud && desktop_layout_visible(&inner.hud_layout, "air-strafe-sync");
+        }
+    }
+    visibility
 }
 
 impl CounterStrafingRuntime {
+    fn lock_inner(&self) -> Option<MutexGuard<'_, RuntimeInner>> {
+        let deadline = Instant::now() + INNER_LOCK_WAIT;
+        loop {
+            match self.inner.try_lock() {
+                Ok(guard) => return Some(guard),
+                Err(TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
+                Err(TryLockError::WouldBlock) => {
+                    if Instant::now() >= deadline {
+                        return None;
+                    }
+                    thread::sleep(INNER_LOCK_SLICE);
+                }
+            }
+        }
+    }
+
+    fn cache_gamebar_ipc_snapshot(&self, snapshot: &GameBarIpcSnapshot) {
+        if let Ok(mut cache) = self.last_gamebar_ipc_snapshot.lock() {
+            *cache = snapshot.clone();
+        }
+    }
+
     pub fn initialize(&self, app: &AppHandle) {
-        let settings = load_counter_strafing_settings().unwrap_or_default();
-        let mut inner = self.inner.lock().unwrap();
-        inner.settings = settings.clone();
-        inner.gsi.initialize(app, settings.gsi_enhancement_enabled);
+        let mut settings = load_counter_strafing_settings().unwrap_or_default();
+        let hud_layout = self.hud_layout_service.initialize(&settings.hud_layout);
+        let game_bar_widget = settings.game_bar_widget;
+        sync_legacy_layout_cache(&hud_layout, &mut settings.hud_layout, game_bar_widget);
+        {
+            let mut inner = self.inner.lock().unwrap();
+            inner.settings = settings.clone();
+            inner.hud_layout = hud_layout;
+        }
+        self.gsi_supervisor
+            .set_enabled(app, settings.gsi_enhancement_enabled);
     }
 
     pub fn set_locale(&self, app: &AppHandle, locale: &str) {
@@ -193,8 +453,22 @@ impl CounterStrafingRuntime {
     }
 
     pub fn gamebar_ipc_snapshot(&self) -> GameBarIpcSnapshot {
-        let inner = self.inner.lock().unwrap();
-        build_gamebar_ipc_snapshot(&inner)
+        let inner = match self.inner.try_lock() {
+            Ok(inner) => inner,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                return self
+                    .last_gamebar_ipc_snapshot
+                    .lock()
+                    .map(|cache| cache.clone())
+                    .unwrap_or_else(|poisoned| poisoned.into_inner().clone());
+            }
+        };
+        let payload = copy_gamebar_runtime_payload(&inner);
+        drop(inner);
+        let snapshot = assemble_gamebar_ipc_snapshot(payload);
+        self.cache_gamebar_ipc_snapshot(&snapshot);
+        snapshot
     }
 
     pub fn snapshot(&self) -> CounterStrafingSnapshot {
@@ -202,128 +476,305 @@ impl CounterStrafingRuntime {
         build_snapshot(&inner)
     }
 
+    pub fn recoil_snapshot(&self) -> RecoilTraceSnapshot {
+        let (analysis, decor) = {
+            let inner = self.inner.lock().unwrap();
+            (inner.input_analysis.clone(), recoil_hud_decor(&inner))
+        };
+        let mut snapshot = analysis
+            .as_ref()
+            .map(SharedInputAnalysis::recoil_snapshot)
+            .unwrap_or_default();
+        apply_recoil_hud_decor(&mut snapshot, &decor);
+        snapshot
+    }
+
+    pub fn air_sync_snapshot(&self) -> AirStrafeSyncSnapshot {
+        let (analysis, decor) = {
+            let inner = self.inner.lock().unwrap();
+            (inner.input_analysis.clone(), air_sync_hud_decor(&inner))
+        };
+        let mut snapshot = analysis
+            .as_ref()
+            .map(|analysis| analysis.air_sync_snapshot(win_input::qpc_secs()))
+            .unwrap_or_default();
+        apply_air_sync_hud_decor(&mut snapshot, &decor);
+        snapshot
+    }
+
     pub fn gamebar_widget_connection_status(&self) -> ipc_server::GameBarWidgetConnectionStatus {
         self.ipc_connection.snapshot()
     }
 
     pub fn start(&self, app: AppHandle, show_hud: bool) -> Result<CounterStrafingSnapshot, String> {
-        {
-            let inner = self.inner.lock().unwrap();
-            if inner.listening {
-                return Ok(build_snapshot(&inner));
-            }
+        self.start_module(app, RuntimeModule::CounterStrafing, show_hud)
+    }
+
+    pub fn start_recoil_trace(
+        &self,
+        app: AppHandle,
+        show_hud: bool,
+    ) -> Result<RecoilTraceSnapshot, String> {
+        self.start_module(app, RuntimeModule::RecoilTrace, show_hud)?;
+        Ok(self.recoil_snapshot())
+    }
+
+    pub fn start_air_strafe_sync(
+        &self,
+        app: AppHandle,
+        show_hud: bool,
+    ) -> Result<AirStrafeSyncSnapshot, String> {
+        self.start_module(app, RuntimeModule::AirStrafeSync, show_hud)?;
+        Ok(self.air_sync_snapshot())
+    }
+
+    fn wait_pending_collector_stop(&self) {
+        let handle = self.pending_collector_stop.lock().unwrap().take();
+        if let Some(handle) = handle {
+            let _ = join_with_timeout(handle, PENDING_COLLECTOR_STOP_TIMEOUT);
         }
+    }
+
+    fn spawn_collector_teardown(
+        &self,
+        input: Option<InputListener>,
+        consumer: Option<JoinHandle<()>>,
+        ipc: Option<ipc_server::IpcSupervisor>,
+    ) {
+        self.wait_pending_collector_stop();
+        if input.is_none() && consumer.is_none() && ipc.is_none() {
+            return;
+        }
+        let handle = thread::Builder::new()
+            .name("collector-teardown".into())
+            .spawn(move || teardown_collector_resources(input, consumer, ipc))
+            .ok();
+        *self.pending_collector_stop.lock().unwrap() = handle;
+    }
+
+    fn start_module(
+        &self,
+        app: AppHandle,
+        module: RuntimeModule,
+        show_hud: bool,
+    ) -> Result<CounterStrafingSnapshot, String> {
+        let start_began = Instant::now();
+        let _collector_lifecycle = lock_with_timeout(
+            &self.collector_lifecycle,
+            COLLECTOR_LIFECYCLE_WAIT,
+            INNER_LOCK_SLICE,
+        )
+        .ok_or_else(|| "启动确认超时：采集生命周期锁".to_string())?;
+        self.wait_pending_collector_stop();
+        let stale_resources = {
+            let mut inner = self.inner.lock().unwrap();
+            if has_shared_analysis_collector(&inner) {
+                set_runtime_module_listening(&mut inner, module, true);
+                let visibility = runtime_module_hud_visibility(&mut inner, module, show_hud);
+                let snapshot = build_snapshot(&inner);
+                let assessment = build_assessment_snapshot(&inner);
+                let signal = inner.snapshot_signal.clone();
+                let analysis = inner.input_analysis.clone();
+                drop(inner);
+                apply_analysis_module_listening(analysis.as_ref(), module, true);
+                self.ensure_gamebar_ipc(&app);
+                schedule_runtime_module_hud_show(&app, visibility);
+                match module {
+                    RuntimeModule::CounterStrafing => {
+                        let _ = app.emit("counter-strafing-status", snapshot.clone());
+                        let _ = app.emit("counter-strafing-assessment-snapshot", assessment);
+                    }
+                    RuntimeModule::RecoilTrace => {
+                        let _ = app.emit("recoil-trace-status", self.recoil_snapshot());
+                    }
+                    RuntimeModule::AirStrafeSync => {
+                        let _ = app.emit("air-strafe-sync-status", self.air_sync_snapshot());
+                    }
+                }
+                if let Some(signal) = signal {
+                    signal.bump();
+                }
+                let _ = start_began;
+                return Ok(snapshot);
+            }
+            if let Some(flag) = inner.stop_flag.as_ref() {
+                flag.store(true, Ordering::SeqCst);
+            }
+            inner.capturing_binding = None;
+            inner.stop_flag = None;
+            inner.collector_control = None;
+            retain_input_diagnostics(&mut inner);
+            (inner.consumer.take(), inner.input.take())
+        };
+        let (consumer, input) = stale_resources;
+        self.spawn_collector_teardown(input, consumer, None);
+        self.wait_pending_collector_stop();
 
         let settings = load_counter_strafing_settings()?;
+        let gsi_began = Instant::now();
         if settings.gsi_enhancement_enabled {
-            let mut inner = self.inner.lock().unwrap();
-            if should_configure_gsi_on_recording_start(&settings, &inner.gsi.status()) {
-                let _ = inner.gsi.install_or_repair(&app, None);
+            let status = self.gsi_supervisor.reader().status();
+            if should_configure_gsi_on_recording_start(&settings, &status) {
+                self.gsi_supervisor.install_async(&app, None);
             }
         }
-        let show_shooting_hud = show_hud && settings.hud_visible;
-        let show_assessment_hud = show_hud && settings.assessment_hud_visible;
+        let gsi_ready_after = gsi_began.elapsed();
         let stop_flag = Arc::new(AtomicBool::new(false));
-
-        let input = match InputListener::start() {
-            Ok(input) => input,
-            Err(e) => return Err(e),
-        };
+        let input_began = Instant::now();
+        let input = InputListener::start()?;
+        let input_ready_after = input_began.elapsed();
         let rx = input.receiver().clone();
-
-        let snapshot_signal = ipc_server::SnapshotSignal::new();
-        let ipc_stream_queue = ipc_server::IpcStreamQueue::new();
+        let dropped_counter = input.dropped_counter();
         let app_handle = app.clone();
+        let (consumer_start_tx, consumer_start_rx) = crossbeam_channel::bounded::<()>(1);
+        let (visibility, control, snapshot_signal, ipc_stream_queue) = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.settings = settings.clone();
+            if let Some(engine) = inner.engine.as_mut() {
+                engine.update_settings(settings.clone());
+            } else {
+                inner.engine = Some(CounterStrafingEngine::new(settings.clone()));
+            }
+            if let Some(engine) = inner.assessment_engine.as_mut() {
+                engine.update_settings(settings.clone());
+            } else {
+                inner.assessment_engine =
+                    Some(CounterStrafingAssessmentEngine::new(settings.clone()));
+            }
+            if let Some(analysis) = inner.input_analysis.as_ref() {
+                analysis.update_settings(&settings);
+            } else {
+                inner.input_analysis = Some(SharedInputAnalysis::new(&settings));
+            }
+            inner.input = Some(input);
+            set_runtime_module_listening(&mut inner, module, true);
+            let control = Arc::new(CollectorControl::new(
+                inner.counter_strafing_listening,
+                inner.recoil_trace_listening,
+                inner.air_strafe_sync_listening,
+                inner.input_analysis.as_ref().unwrap().clone(),
+                inner.gsi.clone(),
+            ));
+            inner.collector_control = Some(control.clone());
+            let visibility = runtime_module_hud_visibility(&mut inner, module, show_hud);
+            inner.retained_snapshot = None;
+            inner.retained_assessment_snapshot = None;
+            inner.stop_flag = Some(stop_flag.clone());
+            let snapshot_signal = inner
+                .snapshot_signal
+                .get_or_insert_with(ipc_server::SnapshotSignal::new)
+                .clone();
+            inner.last_snapshot_emit = Some(Instant::now());
+            inner.last_assessment_snapshot_emit = Some(Instant::now());
+            (
+                visibility,
+                control,
+                snapshot_signal,
+                inner.ipc_stream_queue.clone(),
+            )
+        };
+
+        control
+            .analysis
+            .set_recoil_enabled(control.recoil_enabled.load(Ordering::Acquire));
+        control
+            .analysis
+            .set_air_sync_enabled(control.air_sync_enabled.load(Ordering::Acquire));
+
         let shared = Arc::new(Mutex::new(ConsumerShared {
             stop_flag: stop_flag.clone(),
-            snapshot_signal: Some(snapshot_signal.clone()),
-            ipc_stream_queue: ipc_stream_queue.clone(),
+            snapshot_signal: Some(snapshot_signal),
+            ipc_stream_queue,
             last_stats_emit: None,
+            dropped_counter,
+            control: Some(control),
         }));
 
+        // Commit the collector state before high-rate input can contend for the runtime lock.
         let consumer_shared = Arc::clone(&shared);
-        let consumer = thread::Builder::new()
-            .name("counter-strafing-consumer".into())
-            .spawn(move || consumer_loop(app_handle, rx, consumer_shared))
-            .map_err(|e| format!("启动消费线程失败: {e}"))?;
-
-        let mut inner = self.inner.lock().unwrap();
-        if inner.listening {
-            drop(inner);
-            stop_flag.store(true, Ordering::SeqCst);
-            let _ = consumer.join();
-            let mut input = input;
-            input.stop();
-            return Ok(self.snapshot());
-        }
-
-        inner.settings = settings.clone();
-        inner.hud_visible = show_shooting_hud;
-        inner.assessment_hud_visible = show_assessment_hud;
-        inner.engine = Some(CounterStrafingEngine::new(settings.clone()));
-        inner.assessment_engine = Some(CounterStrafingAssessmentEngine::new(settings.clone()));
-        inner.retained_snapshot = None;
-        inner.retained_assessment_snapshot = None;
-        inner.stop_flag = Some(stop_flag);
-        inner.capture_only_input = false;
-        inner.input = Some(input);
-        inner.consumer = Some(consumer);
-        inner.active = true;
-        inner.listening = true;
-        inner.snapshot_signal = Some(snapshot_signal.clone());
-
-        let show_shooting_hud = inner.hud_visible;
-        let show_assessment_hud = inner.assessment_hud_visible;
-
-        let app_for_ipc = app.clone();
-        let app_for_layout = app_for_ipc.clone();
-        let signal_for_layout = snapshot_signal.clone();
-        match ipc_server::IpcSupervisor::start(
-            app_for_ipc.clone(),
-            self.ipc_connection.clone(),
-            Arc::new(move || {
-                app_for_ipc
-                    .state::<CounterStrafingRuntime>()
-                    .gamebar_ipc_snapshot()
-            }),
-            snapshot_signal,
-            ipc_stream_queue,
-            Arc::new(move |ratio| {
-                app_for_layout
-                    .state::<CounterStrafingRuntime>()
-                    .update_gamebar_assessment_ratio(ratio)?;
-                signal_for_layout.bump();
-                Ok(())
-            }),
-        ) {
-            Ok(server) => {
-                inner.ipc_server = Some(server);
+        let consumer = match thread::Builder::new()
+            .name("raw-input-hub-consumer".into())
+            .spawn(move || {
+                if consumer_start_rx.recv().is_ok() {
+                    consumer_loop(app_handle, rx, consumer_shared);
+                }
+            }) {
+            Ok(consumer) => consumer,
+            Err(error) => {
+                stop_flag.store(true, Ordering::SeqCst);
+                let (input, analysis) = {
+                    let mut inner = self.inner.lock().unwrap();
+                    set_runtime_module_listening(&mut inner, module, false);
+                    inner.stop_flag = None;
+                    if inner.ipc_server.is_none() {
+                        inner.snapshot_signal = None;
+                    }
+                    inner.collector_control = None;
+                    retain_input_diagnostics(&mut inner);
+                    (inner.input.take(), inner.input_analysis.clone())
+                };
+                apply_analysis_module_listening(analysis.as_ref(), module, false);
+                if let Some(mut input) = input {
+                    input.stop();
+                }
+                return Err(format!("启动输入消费线程失败: {error}"));
             }
-            Err(e) => {
-                eprintln!("[counter-strafing] {e}");
+        };
+        self.inner.lock().unwrap().consumer = Some(consumer);
+
+        let ipc_began = Instant::now();
+        self.ensure_gamebar_ipc(&app);
+        let ipc_ready_after = ipc_began.elapsed();
+        let (snapshot, assessment, signal) = {
+            let inner = self.inner.lock().unwrap();
+            (
+                build_snapshot(&inner),
+                build_assessment_snapshot(&inner),
+                inner.snapshot_signal.clone(),
+            )
+        };
+
+        // The collector state, IPC handle and initial snapshots are now fully committed. Only
+        // now let high-rate Raw Input processing contend for RuntimeInner.
+        let _ = consumer_start_tx.send(());
+
+        schedule_runtime_module_hud_show(&app, visibility);
+        match module {
+            RuntimeModule::CounterStrafing => {
+                let _ = app.emit("counter-strafing-status", snapshot.clone());
+                let _ = app.emit("counter-strafing-assessment-snapshot", assessment);
+            }
+            RuntimeModule::RecoilTrace => {
+                let _ = app.emit("recoil-trace-status", self.recoil_snapshot());
+            }
+            RuntimeModule::AirStrafeSync => {
+                let _ = app.emit("air-strafe-sync-status", self.air_sync_snapshot());
             }
         }
-
-        drop(inner);
-
-        if show_shooting_hud || show_assessment_hud {
-            schedule_deferred_hud_show(app.clone(), show_shooting_hud, show_assessment_hud);
+        if let Some(signal) = signal {
+            signal.bump();
         }
-
-        let snap = self.snapshot();
-        let assessment_snap = self.assessment_snapshot();
-        let _ = app.emit("counter-strafing-status", snap.clone());
-        let _ = app.emit("counter-strafing-assessment-snapshot", assessment_snap);
-        Ok(snap)
+        eprintln!(
+            "[raw-input-hub] started {module:?} in {:?} (gsi {:?}, input {:?}, ipc {:?})",
+            start_began.elapsed(),
+            gsi_ready_after,
+            input_ready_after,
+            ipc_ready_after
+        );
+        Ok(snapshot)
     }
 
     pub fn request_shutdown(&self, app: &AppHandle) {
-        let stop_flag = {
+        let _collector_lifecycle = self.collector_lifecycle.lock().unwrap();
+        let (stop_flag, signal) = {
             let inner = self.inner.lock().unwrap();
-            inner.stop_flag.clone()
+            (inner.stop_flag.clone(), inner.snapshot_signal.clone())
         };
         if let Some(flag) = stop_flag {
             flag.store(true, Ordering::SeqCst);
+        }
+        if let Some(signal) = signal {
+            signal.bump();
         }
 
         if let Some(window) = app.get_webview_window(HUD_WINDOW_LABEL) {
@@ -332,23 +783,29 @@ impl CounterStrafingRuntime {
         if let Some(window) = app.get_webview_window(ASSESSMENT_HUD_WINDOW_LABEL) {
             let _ = window.destroy();
         }
-
+        for label in [RECOIL_HUD_WINDOW_LABEL, AIR_SYNC_HUD_WINDOW_LABEL] {
+            if let Some(window) = app.get_webview_window(label) {
+                let _ = window.destroy();
+            }
+        }
         let (consumer, input, ipc) = {
             let mut inner = self.inner.lock().unwrap();
-            inner.gsi.shutdown();
             inner.hud_visible = false;
             inner.assessment_hud_visible = false;
-            inner.active = false;
-            inner.listening = false;
+            inner.counter_strafing_listening = false;
+            inner.recoil_trace_listening = false;
+            inner.air_strafe_sync_listening = false;
             inner.capturing_binding = None;
-            inner.capture_only_input = false;
             inner.engine = None;
             inner.assessment_engine = None;
+            inner.input_analysis = None;
+            inner.collector_control = None;
             inner.retained_snapshot = None;
             inner.retained_assessment_snapshot = None;
             inner.stop_flag = None;
             inner.last_snapshot_emit = None;
             inner.last_assessment_snapshot_emit = None;
+            retain_input_diagnostics(&mut inner);
             (
                 inner.consumer.take(),
                 inner.input.take(),
@@ -356,77 +813,165 @@ impl CounterStrafingRuntime {
             )
         };
 
-        thread::spawn(move || {
-            if let Some(mut ipc) = ipc {
-                ipc.stop();
-            }
-            if let Some(handle) = consumer {
-                let _ = handle.join();
-            }
-            if let Some(mut input) = input {
-                input.stop();
-            }
-        });
+        self.gsi_supervisor.shutdown();
+
+        self.spawn_collector_teardown(input, consumer, ipc);
+        self.wait_pending_collector_stop();
     }
 
-    pub fn stop(&self, app: &AppHandle) -> CounterStrafingSnapshot {
-        let stop_flag = {
-            let inner = self.inner.lock().unwrap();
-            inner.stop_flag.clone()
-        };
-        if let Some(flag) = stop_flag {
-            flag.store(true, Ordering::SeqCst);
-        }
+    pub fn stop(&self, app: &AppHandle) -> Result<CounterStrafingSnapshot, String> {
+        Ok(self
+            .stop_module(app, RuntimeModule::CounterStrafing)?
+            .snapshot)
+    }
 
-        let (consumer, input, ipc) = {
-            let mut inner = self.inner.lock().unwrap();
+    pub fn stop_recoil_trace(&self, app: &AppHandle) -> Result<RecoilTraceSnapshot, String> {
+        Ok(self.stop_module(app, RuntimeModule::RecoilTrace)?.recoil)
+    }
+
+    pub fn stop_air_strafe_sync(&self, app: &AppHandle) -> Result<AirStrafeSyncSnapshot, String> {
+        Ok(self.stop_module(app, RuntimeModule::AirStrafeSync)?.air)
+    }
+
+    fn stop_module(
+        &self,
+        app: &AppHandle,
+        module: RuntimeModule,
+    ) -> Result<StopModuleOutcome, String> {
+        let stop_began = Instant::now();
+        let lifecycle_began = Instant::now();
+        let (
+            already_stopped,
+            should_stop,
+            consumer,
+            input,
+            signal,
+            analysis,
+            snapshot,
+            assessment,
+            recoil_decor,
+            air_decor,
+        ) = {
+            let _collector_lifecycle = lock_with_timeout(
+                &self.collector_lifecycle,
+                COLLECTOR_LIFECYCLE_WAIT,
+                INNER_LOCK_SLICE,
+            )
+            .ok_or_else(|| "停止确认超时：采集生命周期锁".to_string())?;
+            log_stop_stage("lifecycle", lifecycle_began);
+
+            let inner_began = Instant::now();
+            let mut inner = self
+                .lock_inner()
+                .ok_or_else(|| "停止确认超时：运行时锁".to_string())?;
+            log_stop_stage("runtime", inner_began);
+
+            let already_stopped = !runtime_module_listening(&inner, module);
+            if !already_stopped {
+                set_runtime_module_listening(&mut inner, module, false);
+                if module == RuntimeModule::CounterStrafing {
+                    inner.hud_visible = false;
+                    inner.assessment_hud_visible = false;
+                    reset_input_context(&mut inner, win_input::qpc_secs());
+                }
+            }
+            let should_stop = !already_stopped && !any_runtime_module_listening(&inner);
+            if should_stop {
+                if let Some(flag) = inner.stop_flag.as_ref() {
+                    flag.store(true, Ordering::SeqCst);
+                }
+                retain_input_diagnostics(&mut inner);
+                inner.capturing_binding = None;
+                inner.stop_flag = None;
+                inner.collector_control = None;
+                inner.last_snapshot_emit = None;
+                inner.last_assessment_snapshot_emit = None;
+            }
+            let consumer = if should_stop {
+                inner.consumer.take()
+            } else {
+                None
+            };
+            let input = if should_stop {
+                inner.input.take()
+            } else {
+                None
+            };
+            let signal = inner.snapshot_signal.clone();
+            let analysis = inner.input_analysis.clone();
+            let snapshot = build_snapshot(&inner);
+            let assessment = build_assessment_snapshot(&inner);
+            let recoil_decor = recoil_hud_decor(&inner);
+            let air_decor = air_sync_hud_decor(&inner);
             (
-                inner.consumer.take(),
-                inner.input.take(),
-                inner.ipc_server.take(),
+                already_stopped,
+                should_stop,
+                consumer,
+                input,
+                signal,
+                analysis,
+                snapshot,
+                assessment,
+                recoil_decor,
+                air_decor,
             )
         };
 
-        if let Some(mut ipc) = ipc {
-            ipc.stop();
+        if !already_stopped {
+            let analysis_began = Instant::now();
+            let _ = try_apply_analysis_module_listening(
+                analysis.as_ref(),
+                module,
+                false,
+                ANALYSIS_LOCK_WAIT,
+            );
+            log_stop_stage("analyzer", analysis_began);
         }
 
-        if let Some(handle) = consumer {
-            let _ = handle.join();
+        if should_stop {
+            self.spawn_collector_teardown(input, consumer, None);
         }
-        if let Some(mut input) = input {
-            input.stop();
-        }
-
-        let mut inner = self.inner.lock().unwrap();
-        inner.retained_snapshot = Some(build_snapshot(&inner));
-        inner.retained_assessment_snapshot = Some(build_assessment_snapshot(&inner));
-        inner.engine = None;
-        inner.assessment_engine = None;
-        inner.active = false;
-        inner.listening = false;
-        inner.capturing_binding = None;
-        inner.capture_only_input = false;
-        inner.stop_flag = None;
-        inner.last_snapshot_emit = None;
-        inner.last_assessment_snapshot_emit = None;
-        inner.hud_visible = false;
-        inner.assessment_hud_visible = false;
-
-        let snap = build_snapshot(&inner);
-        drop(inner);
-
-        if let Some(window) = app.get_webview_window(HUD_WINDOW_LABEL) {
-            let _ = window.hide();
-        }
-        if let Some(window) = app.get_webview_window(ASSESSMENT_HUD_WINDOW_LABEL) {
-            let _ = window.hide();
+        if let Some(signal) = signal {
+            signal.bump();
         }
 
-        let assessment_snap = self.assessment_snapshot();
-        let _ = app.emit("counter-strafing-status", snap.clone());
-        let _ = app.emit("counter-strafing-assessment-snapshot", assessment_snap);
-        snap
+        let mut recoil = analysis
+            .as_ref()
+            .map(SharedInputAnalysis::recoil_snapshot)
+            .unwrap_or_default();
+        apply_recoil_hud_decor(&mut recoil, &recoil_decor);
+        let mut air = analysis
+            .as_ref()
+            .map(|analysis| analysis.air_sync_snapshot(win_input::qpc_secs()))
+            .unwrap_or_default();
+        apply_air_sync_hud_decor(&mut air, &air_decor);
+        let outcome = StopModuleOutcome {
+            snapshot,
+            assessment,
+            recoil,
+            air,
+        };
+
+        let hud_began = Instant::now();
+        hide_runtime_module_hud(app, module);
+        log_stop_stage("hud", hud_began);
+        match module {
+            RuntimeModule::CounterStrafing => {
+                let _ = app.emit("counter-strafing-status", outcome.snapshot.clone());
+                let _ = app.emit(
+                    "counter-strafing-assessment-snapshot",
+                    outcome.assessment.clone(),
+                );
+            }
+            RuntimeModule::RecoilTrace => {
+                let _ = app.emit("recoil-trace-status", outcome.recoil.clone());
+            }
+            RuntimeModule::AirStrafeSync => {
+                let _ = app.emit("air-strafe-sync-status", outcome.air.clone());
+            }
+        }
+        log_stop_stage("total", stop_began);
+        Ok(outcome)
     }
 
     pub fn clear_assessment_records(&self, app: &AppHandle) -> CounterStrafingAssessmentSnapshot {
@@ -471,11 +1016,49 @@ impl CounterStrafingRuntime {
         result
     }
 
+    pub fn clear_recoil_trace(&self, app: &AppHandle) -> RecoilTraceSnapshot {
+        let (analysis, signal) = {
+            let inner = self.inner.lock().unwrap();
+            (inner.input_analysis.clone(), inner.snapshot_signal.clone())
+        };
+        if let Some(analysis) = analysis.as_ref() {
+            analysis.clear_recoil();
+        }
+        let snapshot = self.recoil_snapshot();
+        let _ = app.emit("recoil-trace-status", snapshot.clone());
+        if let Some(signal) = signal {
+            signal.bump();
+        }
+        snapshot
+    }
+
+    pub fn clear_air_strafe_sync(&self, app: &AppHandle) -> AirStrafeSyncSnapshot {
+        let (analysis, signal) = {
+            let inner = self.inner.lock().unwrap();
+            (inner.input_analysis.clone(), inner.snapshot_signal.clone())
+        };
+        if let Some(analysis) = analysis.as_ref() {
+            analysis.clear_air_sync();
+        }
+        let snapshot = self.air_sync_snapshot();
+        let _ = app.emit("air-strafe-sync-status", snapshot.clone());
+        if let Some(signal) = signal {
+            signal.bump();
+        }
+        snapshot
+    }
+
     pub fn update_settings(
         &self,
         app: &AppHandle,
         mut settings: CounterStrafingSettings,
     ) -> Result<CounterStrafingSnapshot, String> {
+        let game_bar_widget = settings.game_bar_widget;
+        sync_legacy_layout_cache(
+            &self.hud_layout_service.get(),
+            &mut settings.hud_layout,
+            game_bar_widget,
+        );
         let previous_settings = {
             let inner = self.inner.lock().unwrap();
             preserve_hud_bounds(&mut settings, &inner.settings);
@@ -483,19 +1066,41 @@ impl CounterStrafingRuntime {
             inner.settings.clone()
         };
         normalize_gamebar_layout(&mut settings);
-        save_counter_strafing_settings(&settings)?;
-
+        if settings_differ_only_by_input_filter(&previous_settings, &settings) {
+            return Ok(self.update_input_filter_fast(app, settings));
+        }
+        let mut active_hud_layout = self.hud_layout_service.get();
+        if patch_desktop_layout_from_settings_flag_changes(
+            &mut active_hud_layout,
+            &previous_settings,
+            &settings,
+        ) {
+            active_hud_layout = self.hud_layout_service.apply(active_hud_layout)?;
+        }
+        align_settings_desktop_flags_from_layout(&mut settings, &active_hud_layout);
+        sync_legacy_layout_cache(
+            &active_hud_layout,
+            &mut settings.hud_layout,
+            game_bar_widget,
+        );
+        sync_legacy_bounds_from_desktop_layout_changes(
+            app,
+            &active_hud_layout,
+            &previous_settings,
+            &mut settings,
+        );
         if previous_settings.gsi_enhancement_enabled != settings.gsi_enhancement_enabled {
+            self.gsi_supervisor
+                .set_enabled(app, settings.gsi_enhancement_enabled);
             let mut inner = self.inner.lock().unwrap();
-            inner
-                .gsi
-                .set_enabled(app, settings.gsi_enhancement_enabled)?;
-            if settings.gsi_enhancement_enabled {
-                let _ = inner.gsi.install_or_repair(app, None);
-            }
+            inner.settings.gsi_enhancement_enabled = settings.gsi_enhancement_enabled;
             inner.context_mode = SampleContextMode::Basic;
             reset_input_context(&mut inner, win_input::qpc_secs());
+            sync_input_analysis_context(&inner);
         }
+        self.filter_persist_generation
+            .fetch_add(1, Ordering::AcqRel);
+        save_counter_strafing_settings(&settings)?;
 
         let shooting_bounds_changed =
             shooting_hud_bounds_layout_changed(&previous_settings, &settings);
@@ -505,18 +1110,37 @@ impl CounterStrafingRuntime {
         let assessment_lock_changed =
             previous_settings.assessment_hud_locked != settings.assessment_hud_locked;
 
-        let (hud_visible, assessment_hud_visible, snap, snapshot_signal) = {
+        let (
+            hud_visible,
+            assessment_hud_visible,
+            counter_listening,
+            recoil_listening,
+            air_sync_listening,
+            snap,
+            snapshot_signal,
+        ) = {
             let mut inner = self.inner.lock().unwrap();
             inner.settings = settings.clone();
+            inner.hud_layout = active_hud_layout.clone();
             if let Some(engine) = inner.engine.as_mut() {
                 engine.update_settings(settings.clone());
             }
             if let Some(engine) = inner.assessment_engine.as_mut() {
                 engine.update_settings(settings.clone());
             }
+            if let Some(engine) = inner.input_analysis.as_ref() {
+                engine.update_settings(&settings);
+            }
+            inner.hud_visible = inner.counter_strafing_listening
+                && desktop_layout_visible(&active_hud_layout, "shooting-error");
+            inner.assessment_hud_visible = inner.counter_strafing_listening
+                && desktop_layout_visible(&active_hud_layout, "counter-strafing-assessment");
             (
                 inner.hud_visible,
                 inner.assessment_hud_visible,
+                inner.counter_strafing_listening,
+                inner.recoil_trace_listening,
+                inner.air_strafe_sync_listening,
                 build_snapshot(&inner),
                 inner.snapshot_signal.clone(),
             )
@@ -556,6 +1180,35 @@ impl CounterStrafingRuntime {
             }
         }
 
+        apply_desktop_hud_presence(
+            app,
+            &active_hud_layout,
+            &settings,
+            "counter-strafing-assessment",
+            counter_listening,
+        );
+        apply_desktop_hud_presence(
+            app,
+            &active_hud_layout,
+            &settings,
+            "shooting-error",
+            counter_listening,
+        );
+        apply_desktop_hud_presence(
+            app,
+            &active_hud_layout,
+            &settings,
+            "recoil-trace",
+            recoil_listening,
+        );
+        apply_desktop_hud_presence(
+            app,
+            &active_hud_layout,
+            &settings,
+            "air-strafe-sync",
+            air_sync_listening,
+        );
+
         if captured_shooting_bounds || captured_assessment_bounds {
             let mut inner = self.inner.lock().unwrap();
             if captured_shooting_bounds {
@@ -574,11 +1227,387 @@ impl CounterStrafingRuntime {
         }
 
         let _ = app.emit("counter-strafing-snapshot", snap.clone());
+        let _ = app.emit("recoil-trace-status", self.recoil_snapshot());
+        let _ = app.emit("air-strafe-sync-status", self.air_sync_snapshot());
         Ok(snap)
+    }
+
+    fn update_input_filter_fast(
+        &self,
+        app: &AppHandle,
+        settings: CounterStrafingSettings,
+    ) -> CounterStrafingSnapshot {
+        self.gsi_supervisor
+            .set_enabled(app, settings.gsi_enhancement_enabled);
+        let generation = self
+            .filter_persist_generation
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
+        let (snapshot, signal) = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.settings = settings.clone();
+            inner.context_mode = SampleContextMode::Basic;
+            reset_input_context(&mut inner, win_input::qpc_secs());
+            sync_input_analysis_context(&inner);
+            (build_snapshot(&inner), inner.snapshot_signal.clone())
+        };
+        let current_generation = Arc::clone(&self.filter_persist_generation);
+        if let Err(error) = thread::Builder::new()
+            .name("input-filter-settings-writer".into())
+            .spawn(move || {
+                if let Err(error) = save_counter_strafing_settings_if_current(
+                    &settings,
+                    generation,
+                    current_generation.as_ref(),
+                ) {
+                    eprintln!("[input-filter] failed to persist preference: {error}");
+                }
+            })
+        {
+            eprintln!("[input-filter] failed to start settings writer: {error}");
+        }
+        if let Some(signal) = signal {
+            signal.bump();
+        }
+        let _ = app.emit("counter-strafing-snapshot", snapshot.clone());
+        let _ = app.emit("recoil-trace-status", self.recoil_snapshot());
+        let _ = app.emit("air-strafe-sync-status", self.air_sync_snapshot());
+        snapshot
     }
 
     pub fn gsi_status(&self) -> GsiStatus {
         self.inner.lock().unwrap().gsi.status()
+    }
+
+    pub fn hud_layout(&self) -> HudLayoutDocumentV3 {
+        self.hud_layout_service.get()
+    }
+
+    pub fn apply_hud_layout(
+        &self,
+        app: &AppHandle,
+        draft: HudLayoutDocumentV3,
+    ) -> Result<HudLayoutDocumentV3, String> {
+        self.arm_bounds_persist_suppression();
+        let document = self.hud_layout_service.apply(draft)?;
+        self.commit_hud_layout(app, &document)?;
+        Ok(document)
+    }
+
+    pub fn preview_desktop_hud_geometry(
+        &self,
+        app: &AppHandle,
+        placement: DesktopHudPlacement,
+    ) -> Result<(), String> {
+        let Some(label) = desktop_hud_window_label(&placement.id) else {
+            return Ok(());
+        };
+        let Some(window) = app.get_webview_window(label) else {
+            return Ok(());
+        };
+        self.suppress_bounds_persist.store(true, Ordering::Release);
+        apply_desktop_placement_to_window(&window, &placement);
+        Ok(())
+    }
+
+    pub fn preview_gamebar_hud_layout(&self, app: &AppHandle, draft: HudLayoutDocumentV3) {
+        self.ensure_gamebar_ipc(app);
+        let draft = normalize_document(draft);
+        let (layout, queue, signal) = {
+            let mut inner = self.inner.lock().unwrap();
+            let widget = inner.settings.game_bar_widget;
+            sync_legacy_layout_cache(&draft, &mut inner.settings.hud_layout, widget);
+            inner.hud_layout = draft;
+            (
+                build_gamebar_layout(&inner),
+                inner.ipc_stream_queue.clone(),
+                inner.snapshot_signal.clone(),
+            )
+        };
+        flush_gamebar_layout(&queue, &layout);
+        if let Some(signal) = signal {
+            signal.bump();
+        }
+    }
+
+    fn ensure_gamebar_ipc(&self, app: &AppHandle) {
+        let (signal, queue) = {
+            let mut inner = self.inner.lock().unwrap();
+            if inner.ipc_server.is_some() {
+                return;
+            }
+            let signal = inner
+                .snapshot_signal
+                .get_or_insert_with(ipc_server::SnapshotSignal::new)
+                .clone();
+            (signal, inner.ipc_stream_queue.clone())
+        };
+        let app_for_ipc = app.clone();
+        let app_for_layout = app.clone();
+        let signal_for_layout = signal.clone();
+        let started = match ipc_server::IpcSupervisor::start(
+            app_for_ipc.clone(),
+            self.ipc_connection.clone(),
+            Arc::new(move || {
+                app_for_ipc
+                    .state::<CounterStrafingRuntime>()
+                    .gamebar_ipc_snapshot()
+            }),
+            signal.clone(),
+            queue,
+            Arc::new(move |command| {
+                let should_bump = matches!(&command, ipc_server::WidgetIpcCommand::Layout(_));
+                app_for_layout
+                    .state::<CounterStrafingRuntime>()
+                    .handle_widget_ipc_command(&app_for_layout, command)?;
+                if should_bump {
+                    signal_for_layout.bump();
+                }
+                Ok(())
+            }),
+        ) {
+            Ok(server) => Some(server),
+            Err(error) => {
+                eprintln!("[raw-input-hub] {error}");
+                None
+            }
+        };
+
+        let extra = {
+            let mut inner = self.inner.lock().unwrap();
+            if inner.ipc_server.is_some() {
+                started
+            } else {
+                inner.ipc_server = started;
+                None
+            }
+        };
+        // Never join IPC while holding RuntimeInner.
+        if let Some(mut extra) = extra {
+            thread::Builder::new()
+                .name("stale-gamebar-ipc-stop".into())
+                .spawn(move || extra.stop())
+                .ok();
+        }
+    }
+
+    pub fn notify_hud_window_geometry(&self, app: &AppHandle, label: &str) {
+        let Some(module_id) = desktop_module_id_for_hud_label(label) else {
+            return;
+        };
+        if self.suppress_bounds_persist.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(window) = app.get_webview_window(label) else {
+            return;
+        };
+        let Ok(position) = window.outer_position() else {
+            return;
+        };
+        let Ok(size) = window.inner_size() else {
+            return;
+        };
+        let x = position.x;
+        let y = position.y;
+        let width = size.width as f64;
+        let height = size.height as f64;
+        let now = Instant::now();
+        let should_emit = {
+            let mut last = self.last_geometry_emit.lock().unwrap();
+            let emit = last
+                .get(module_id)
+                .is_none_or(|previous| now.duration_since(*previous) >= HUD_GEOMETRY_EMIT_INTERVAL);
+            if emit {
+                last.insert(module_id.to_string(), now);
+            }
+            emit
+        };
+        if should_emit {
+            let mut document = self.hud_layout_service.get();
+            update_v3_desktop_module_from_bounds(
+                app,
+                &mut document,
+                module_id,
+                x,
+                y,
+                width,
+                height,
+            );
+            if let Some(module) = document
+                .desktop
+                .modules
+                .iter()
+                .find(|module| module.id == module_id)
+            {
+                let _ = app.emit(
+                    HUD_DESKTOP_GEOMETRY_EVENT,
+                    HudDesktopGeometryEvent {
+                        id: module.id.clone(),
+                        monitor_id: module.monitor_id.clone(),
+                        offset_x: module.offset_x,
+                        offset_y: module.offset_y,
+                        width: module.width,
+                        height: module.height,
+                    },
+                );
+            }
+        }
+        let generation = {
+            let mut generations = self.bounds_persist_generation.lock().unwrap();
+            let next = generations
+                .get(module_id)
+                .copied()
+                .unwrap_or(0)
+                .wrapping_add(1);
+            generations.insert(module_id.to_string(), next);
+            next
+        };
+        let app = app.clone();
+        let module_id = module_id.to_string();
+        let label = label.to_string();
+        let _ = thread::Builder::new()
+            .name("hud-bounds-persist".into())
+            .spawn(move || {
+                thread::sleep(HUD_BOUNDS_PERSIST_DEBOUNCE);
+                let runtime = app.state::<CounterStrafingRuntime>();
+                let current = runtime
+                    .bounds_persist_generation
+                    .lock()
+                    .unwrap()
+                    .get(&module_id)
+                    .copied();
+                if current != Some(generation) {
+                    return;
+                }
+                if runtime.suppress_bounds_persist.load(Ordering::Acquire) {
+                    return;
+                }
+                let Some(window) = app.get_webview_window(&label) else {
+                    return;
+                };
+                let Ok(position) = window.outer_position() else {
+                    return;
+                };
+                let Ok(size) = window.inner_size() else {
+                    return;
+                };
+                let _ = persist_desktop_module_bounds(
+                    &*runtime,
+                    &app,
+                    &module_id,
+                    position.x,
+                    position.y,
+                    size.width as f64,
+                    size.height as f64,
+                );
+            });
+    }
+
+    fn arm_bounds_persist_suppression(&self) {
+        self.suppress_bounds_persist.store(true, Ordering::Release);
+        let flag = Arc::clone(&self.suppress_bounds_persist);
+        let _ = thread::Builder::new()
+            .name("hud-bounds-unsuppress".into())
+            .spawn(move || {
+                thread::sleep(HUD_BOUNDS_SUPPRESS_HOLD);
+                flag.store(false, Ordering::Release);
+            });
+    }
+
+    pub fn reset_hud_layout(&self, app: &AppHandle) -> Result<HudLayoutDocumentV3, String> {
+        self.arm_bounds_persist_suppression();
+        let document = self.hud_layout_service.reset()?;
+        self.commit_hud_layout(app, &document)?;
+        Ok(document)
+    }
+
+    pub fn request_gamebar_layout_size(&self) -> GameBarLayoutSizeRequest {
+        let (request, layout, queue, signal) = {
+            let mut inner = self.inner.lock().unwrap();
+            let request = GameBarLayoutSizeRequest {
+                request_id: uuid::Uuid::new_v4().to_string(),
+                width: inner.hud_layout.game_bar.design_width.clamp(360.0, 5120.0),
+                height: inner.hud_layout.game_bar.design_height.clamp(236.0, 2160.0),
+            };
+            inner.pending_gamebar_size_request = Some(request.clone());
+            (
+                request,
+                build_gamebar_layout(&inner),
+                inner.ipc_stream_queue.clone(),
+                inner.snapshot_signal.clone(),
+            )
+        };
+        flush_gamebar_layout(&queue, &layout);
+        if let Some(signal) = signal {
+            signal.bump();
+        }
+        request
+    }
+
+    fn commit_hud_layout(
+        &self,
+        app: &AppHandle,
+        document: &HudLayoutDocumentV3,
+    ) -> Result<(), String> {
+        let mut settings = {
+            let inner = self.inner.lock().unwrap();
+            inner.settings.clone()
+        };
+        let previous = settings.clone();
+        let game_bar_widget = settings.game_bar_widget;
+        sync_legacy_layout_cache(document, &mut settings.hud_layout, game_bar_widget);
+        sync_legacy_bounds_from_desktop_layout_changes(app, document, &previous, &mut settings);
+        align_settings_desktop_flags_from_layout(&mut settings, document);
+        save_counter_strafing_settings(&settings)?;
+        let (counter_listening, recoil_listening, air_listening) = {
+            let inner = self.inner.lock().unwrap();
+            (
+                inner.counter_strafing_listening,
+                inner.recoil_trace_listening,
+                inner.air_strafe_sync_listening,
+            )
+        };
+        let shooting_shown =
+            counter_listening && desktop_layout_visible(document, "shooting-error");
+        let assessment_shown =
+            counter_listening && desktop_layout_visible(document, "counter-strafing-assessment");
+        let snapshot_signal = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.hud_layout = document.clone();
+            inner.settings = settings.clone();
+            inner.hud_visible = shooting_shown;
+            inner.assessment_hud_visible = assessment_shown;
+            (
+                inner.snapshot_signal.clone(),
+                inner.ipc_stream_queue.clone(),
+                build_gamebar_layout(&inner),
+            )
+        };
+        let (snapshot_signal, queue, layout) = snapshot_signal;
+        flush_gamebar_layout(&queue, &layout);
+        if let Some(signal) = snapshot_signal {
+            signal.bump();
+        }
+
+        apply_desktop_hud_presence(
+            app,
+            document,
+            &settings,
+            "counter-strafing-assessment",
+            counter_listening,
+        );
+        apply_desktop_hud_presence(
+            app,
+            document,
+            &settings,
+            "shooting-error",
+            counter_listening,
+        );
+        apply_desktop_hud_presence(app, document, &settings, "recoil-trace", recoil_listening);
+        apply_desktop_hud_presence(app, document, &settings, "air-strafe-sync", air_listening);
+        let _ = app.emit("hud-layout-revision", document.clone());
+        let _ = app.emit("counter-strafing-settings", settings);
+        Ok(())
     }
 
     pub fn install_or_repair_gsi(
@@ -586,23 +1615,85 @@ impl CounterStrafingRuntime {
         app: &AppHandle,
         cs2_path: Option<String>,
     ) -> Result<GsiStatus, String> {
-        let mut inner = self.inner.lock().unwrap();
-        inner.gsi.install_or_repair(app, cs2_path.as_deref())
+        self.gsi_supervisor.install_or_repair(app, cs2_path)
     }
 
     pub fn remove_gsi_config(&self, app: &AppHandle) -> Result<GsiStatus, String> {
-        self.inner.lock().unwrap().gsi.remove_config(app)
+        self.gsi_supervisor.remove_config(app)
     }
 
-    pub fn update_gamebar_assessment_ratio(&self, ratio: f64) -> Result<(), String> {
-        let ratio = clamp_gamebar_assessment_ratio(ratio);
-        let mut settings = load_counter_strafing_settings()?;
-        settings.gamebar_assessment_ratio = ratio;
-        normalize_gamebar_layout(&mut settings);
-        save_counter_strafing_settings(&settings)?;
-        let mut inner = self.inner.lock().unwrap();
-        inner.settings.gamebar_assessment_ratio = ratio;
-        Ok(())
+    fn handle_widget_ipc_command(
+        &self,
+        app: &AppHandle,
+        command: ipc_server::WidgetIpcCommand,
+    ) -> Result<(), String> {
+        match command {
+            ipc_server::WidgetIpcCommand::Layout(patch) => {
+                let mut settings = load_counter_strafing_settings()?;
+                if let Some(ratio) = patch.gamebar_assessment_ratio {
+                    settings.game_bar_widget.assessment_ratio =
+                        clamp_gamebar_assessment_ratio(ratio);
+                }
+                if let Some(modules) = patch.modules {
+                    let assessment = modules
+                        .iter()
+                        .find(|module| module.id == "counter-strafing-assessment");
+                    let shooting = modules.iter().find(|module| module.id == "shooting-error");
+                    settings.game_bar_widget.show_assessment_chart =
+                        assessment.map(|module| module.visible).unwrap_or(true);
+                    settings.game_bar_widget.show_shooting_chart =
+                        shooting.map(|module| module.visible).unwrap_or(true);
+                    settings.game_bar_widget.assessment_on_top = assessment
+                        .zip(shooting)
+                        .map(|(assessment, shooting)| assessment.z_index <= shooting.z_index)
+                        .unwrap_or(true);
+                    if patch.gamebar_assessment_ratio.is_none() {
+                        let assessment_height =
+                            assessment.map(|module| module.height).unwrap_or(0.0);
+                        let shooting_height = shooting.map(|module| module.height).unwrap_or(0.0);
+                        if assessment_height + shooting_height > f64::EPSILON {
+                            settings.game_bar_widget.assessment_ratio =
+                                clamp_gamebar_assessment_ratio(
+                                    assessment_height / (assessment_height + shooting_height),
+                                );
+                        }
+                    }
+                }
+                normalize_gamebar_layout(&mut settings);
+                let game_bar_widget = settings.game_bar_widget;
+                sync_legacy_layout_cache(
+                    &self.hud_layout_service.get(),
+                    &mut settings.hud_layout,
+                    game_bar_widget,
+                );
+                save_counter_strafing_settings(&settings)?;
+                self.inner.lock().unwrap().settings = settings;
+                Ok(())
+            }
+            ipc_server::WidgetIpcCommand::Runtime(mut runtime) => {
+                runtime.width = runtime.width.clamp(0.0, 5120.0);
+                runtime.height = runtime.height.clamp(0.0, 2160.0);
+                runtime.dpi_scale = runtime.dpi_scale.clamp(0.5, 4.0);
+                let mut inner = self.inner.lock().unwrap();
+                if inner
+                    .pending_gamebar_size_request
+                    .as_ref()
+                    .is_some_and(|request| {
+                        runtime.resize_request_id.as_deref() == Some(request.request_id.as_str())
+                    })
+                {
+                    inner.pending_gamebar_size_request = None;
+                }
+                inner.widget_runtime = runtime.clone();
+                drop(inner);
+                let _ = app.emit("gamebar-widget-runtime", runtime);
+                Ok(())
+            }
+        }
+    }
+
+    pub fn widget_runtime_snapshot(&self) -> WidgetRuntimeSnapshot {
+        self.inner.lock().unwrap().widget_runtime.clone()
     }
 
     pub fn start_binding_capture(
@@ -610,10 +1701,17 @@ impl CounterStrafingRuntime {
         app: &AppHandle,
         role: BindingRole,
     ) -> Result<CounterStrafingSnapshot, String> {
+        let _collector_lifecycle = self.collector_lifecycle.lock().unwrap();
         let mut inner = self.inner.lock().unwrap();
         inner.capturing_binding = Some(role);
+        inner.binding_capture_started_at = win_input::qpc_secs();
 
-        if inner.listening {
+        if inner.input.is_some() {
+            if let Some(control) = inner.collector_control.as_ref() {
+                control
+                    .binding_capture_active
+                    .store(true, Ordering::Release);
+            }
             let snap = build_snapshot(&inner);
             drop(inner);
             let _ = app.emit("counter-strafing-status", snap.clone());
@@ -621,18 +1719,18 @@ impl CounterStrafingRuntime {
         }
 
         inner.stop_flag = Some(Arc::new(AtomicBool::new(false)));
-        inner.capture_only_input = true;
 
         let input = match InputListener::start() {
             Ok(input) => input,
             Err(e) => {
                 inner.capturing_binding = None;
-                inner.capture_only_input = false;
+                inner.binding_capture_started_at = 0.0;
                 inner.stop_flag = None;
                 return Err(e);
             }
         };
         let rx = input.receiver().clone();
+        let dropped_counter = input.dropped_counter();
         inner.input = Some(input);
 
         let stop_flag = inner.stop_flag.as_ref().unwrap().clone();
@@ -642,6 +1740,8 @@ impl CounterStrafingRuntime {
             snapshot_signal: None,
             ipc_stream_queue: ipc_server::IpcStreamQueue::new(),
             last_stats_emit: None,
+            dropped_counter,
+            control: None,
         }));
         let consumer_shared = Arc::clone(&shared);
         let consumer = thread::Builder::new()
@@ -657,29 +1757,46 @@ impl CounterStrafingRuntime {
     }
 
     pub fn cancel_binding_capture(&self, app: &AppHandle) -> CounterStrafingSnapshot {
-        let stop_flag = {
+        let _collector_lifecycle = self.collector_lifecycle.lock().unwrap();
+        let (stop_flag, should_stop_input) = {
             let inner = self.inner.lock().unwrap();
-            inner.stop_flag.clone()
+            if let Some(control) = inner.collector_control.as_ref() {
+                control
+                    .binding_capture_active
+                    .store(false, Ordering::Release);
+            }
+            let should_stop = !any_runtime_module_listening(&inner);
+            (
+                should_stop.then(|| inner.stop_flag.clone()).flatten(),
+                should_stop,
+            )
         };
         if let Some(flag) = stop_flag {
             flag.store(true, Ordering::SeqCst);
         }
+        if should_stop_input {
+            if let Some(signal) = {
+                let inner = self.inner.lock().unwrap();
+                inner.snapshot_signal.clone()
+            } {
+                signal.bump();
+            }
+        }
 
-        let (consumer, input, should_stop_input) = {
+        let (consumer, input) = {
             let mut inner = self.inner.lock().unwrap();
             inner.capturing_binding = None;
-            let should_stop = inner.capture_only_input;
-            inner.capture_only_input = false;
-            (inner.consumer.take(), inner.input.take(), should_stop)
+            inner.binding_capture_started_at = 0.0;
+            if should_stop_input {
+                retain_input_diagnostics(&mut inner);
+                (inner.consumer.take(), inner.input.take())
+            } else {
+                (None, None)
+            }
         };
 
         if should_stop_input {
-            if let Some(handle) = consumer {
-                let _ = handle.join();
-            }
-            if let Some(mut input) = input {
-                input.stop();
-            }
+            self.spawn_collector_teardown(input, consumer, None);
             let mut inner = self.inner.lock().unwrap();
             inner.stop_flag = None;
         }
@@ -732,7 +1849,12 @@ impl CounterStrafingRuntime {
 
     pub fn hide_desktop_overlays(&self, app: &AppHandle) -> Result<(), String> {
         let mut errors = Vec::new();
-        for label in [HUD_WINDOW_LABEL, ASSESSMENT_HUD_WINDOW_LABEL] {
+        for label in [
+            HUD_WINDOW_LABEL,
+            ASSESSMENT_HUD_WINDOW_LABEL,
+            RECOIL_HUD_WINDOW_LABEL,
+            AIR_SYNC_HUD_WINDOW_LABEL,
+        ] {
             if let Some(window) = app.get_webview_window(label) {
                 if let Err(error) = window.hide() {
                     errors.push(format!("{label}: {error}"));
@@ -749,54 +1871,61 @@ impl CounterStrafingRuntime {
 
     pub fn save_assessment_hud_bounds(
         &self,
+        app: &AppHandle,
         x: i32,
         y: i32,
         width: f64,
         height: f64,
     ) -> Result<(), String> {
-        let mut inner = self.inner.lock().unwrap();
-        inner.settings.assessment_hud_x = Some(x);
-        inner.settings.assessment_hud_y = Some(y);
-        inner.settings.assessment_hud_width = Some(clamp_hud_width(width));
-        inner.settings.assessment_hud_height = Some(clamp_hud_height(height));
-        save_counter_strafing_settings(&inner.settings)
+        persist_desktop_module_bounds(
+            self,
+            app,
+            "counter-strafing-assessment",
+            x,
+            y,
+            width,
+            height,
+        )
     }
 
-    pub fn save_hud_bounds(&self, x: i32, y: i32, width: f64, height: f64) -> Result<(), String> {
-        let mut inner = self.inner.lock().unwrap();
-        inner.settings.hud_x = Some(x);
-        inner.settings.hud_y = Some(y);
-        inner.settings.hud_width = Some(clamp_hud_width(width));
-        inner.settings.hud_height = Some(clamp_hud_height(height));
-        save_counter_strafing_settings(&inner.settings)
+    pub fn save_hud_bounds(
+        &self,
+        app: &AppHandle,
+        x: i32,
+        y: i32,
+        width: f64,
+        height: f64,
+    ) -> Result<(), String> {
+        persist_desktop_module_bounds(self, app, "shooting-error", x, y, width, height)
     }
 
     pub fn reset_settings(&self, app: &AppHandle) -> Result<CounterStrafingSnapshot, String> {
-        let (hud_visible, assessment_hud_visible, gsi_enhancement_enabled) = {
+        let previous_gsi_enabled = {
             let inner = self.inner.lock().unwrap();
-            (
-                inner.hud_visible,
-                inner.assessment_hud_visible,
-                inner.settings.gsi_enhancement_enabled,
-            )
+            inner.settings.gsi_enhancement_enabled
         };
 
+        let document = self.hud_layout_service.reset()?;
         let mut defaults = CounterStrafingSettings::default();
-        defaults.hud_visible = hud_visible;
-        defaults.assessment_hud_visible = assessment_hud_visible;
-        // Filtering is application-wide and must not be changed by a single HUD reset.
-        defaults.gsi_enhancement_enabled = gsi_enhancement_enabled;
+        let game_bar_widget = defaults.game_bar_widget;
+        sync_legacy_layout_cache(&document, &mut defaults.hud_layout, game_bar_widget);
+
+        if previous_gsi_enabled != defaults.gsi_enhancement_enabled {
+            self.gsi_supervisor
+                .set_enabled(app, defaults.gsi_enhancement_enabled);
+        }
+
+        self.filter_persist_generation
+            .fetch_add(1, Ordering::AcqRel);
         save_counter_strafing_settings(&defaults)?;
 
         let snap = {
             let mut inner = self.inner.lock().unwrap();
-            inner
-                .gsi
-                .set_enabled(app, defaults.gsi_enhancement_enabled)?;
-            if defaults.gsi_enhancement_enabled {
-                let _ = inner.gsi.install_or_repair(app, None);
-            }
             inner.settings = defaults.clone();
+            inner.hud_layout = document.clone();
+            inner.hud_visible = defaults.hud_visible && inner.counter_strafing_listening;
+            inner.assessment_hud_visible =
+                defaults.assessment_hud_visible && inner.counter_strafing_listening;
             inner.context_mode = SampleContextMode::Basic;
             reset_input_context(&mut inner, win_input::qpc_secs());
             if let Some(engine) = inner.engine.as_mut() {
@@ -805,21 +1934,13 @@ impl CounterStrafingRuntime {
             if let Some(engine) = inner.assessment_engine.as_mut() {
                 engine.update_settings(defaults.clone());
             }
+            if let Some(engine) = inner.input_analysis.as_ref() {
+                engine.update_settings(&defaults);
+            }
             build_snapshot(&inner)
         };
 
-        if let Some(window) = app.get_webview_window(ASSESSMENT_HUD_WINDOW_LABEL) {
-            if assessment_hud_visible {
-                let _ = window.show();
-                sync_assessment_hud_window(&window, &defaults);
-            }
-        }
-        if let Some(window) = app.get_webview_window(HUD_WINDOW_LABEL) {
-            if hud_visible {
-                let _ = window.show();
-                sync_hud_window(&window, &defaults);
-            }
-        }
+        self.commit_hud_layout(app, &document)?;
 
         let assessment_snap = self.assessment_snapshot();
         let _ = app.emit("counter-strafing-snapshot", snap.clone());
@@ -827,1205 +1948,37 @@ impl CounterStrafingRuntime {
         let _ = app.emit("counter-strafing-assessment-snapshot", assessment_snap);
         Ok(snap)
     }
-
-    pub fn save_assessment_hud_bounds_from_window(&self, app: &AppHandle) -> Result<(), String> {
-        let window = app
-            .get_webview_window(ASSESSMENT_HUD_WINDOW_LABEL)
-            .ok_or_else(|| "急停评估 HUD 窗口不存在".to_string())?;
-        let position = window
-            .outer_position()
-            .map_err(|e| format!("读取急停评估 HUD 位置失败: {e}"))?;
-        let size = window
-            .inner_size()
-            .map_err(|e| format!("读取急停评估 HUD 尺寸失败: {e}"))?;
-        self.save_assessment_hud_bounds(
-            position.x,
-            position.y,
-            size.width as f64,
-            size.height as f64,
-        )
-    }
-
-    pub fn save_hud_bounds_from_window(&self, app: &AppHandle) -> Result<(), String> {
-        let window = app
-            .get_webview_window(HUD_WINDOW_LABEL)
-            .ok_or_else(|| "HUD 窗口不存在".to_string())?;
-        let position = window
-            .outer_position()
-            .map_err(|e| format!("读取 HUD 位置失败: {e}"))?;
-        let size = window
-            .inner_size()
-            .map_err(|e| format!("读取 HUD 尺寸失败: {e}"))?;
-        self.save_hud_bounds(
-            position.x,
-            position.y,
-            size.width as f64,
-            size.height as f64,
-        )
-    }
 }
 
-struct ConsumerShared {
-    stop_flag: Arc<AtomicBool>,
-    snapshot_signal: Option<ipc_server::SnapshotSignal>,
-    ipc_stream_queue: ipc_server::IpcStreamQueue,
-    last_stats_emit: Option<Instant>,
-}
-
-struct PendingShot {
-    record: ShootingErrorRecord,
-    ready_at: Instant,
-    context_generation: u64,
-}
-
-fn emit_shooting_record_now(
-    app: &AppHandle,
-    shared: &Arc<Mutex<ConsumerShared>>,
-    record: ShootingErrorRecord,
+fn teardown_collector_resources(
+    mut input: Option<InputListener>,
+    consumer: Option<JoinHandle<()>>,
+    mut ipc: Option<ipc_server::IpcSupervisor>,
 ) {
-    let _ = app.emit("counter-strafing-shot", &record);
-    if let Ok(guard) = shared.lock() {
-        guard.ipc_stream_queue.push_shooting_record(&record);
-        if let Some(signal) = guard.snapshot_signal.as_ref() {
-            signal.bump();
-        }
+    if let Some(input) = input.as_mut() {
+        input.request_stop();
+    }
+    if let Some(ipc) = ipc.as_mut() {
+        ipc.request_stop();
+    }
+    if let Some(handle) = consumer {
+        let _ = join_with_timeout(handle, COLLECTOR_STOP_JOIN_TIMEOUT);
+    }
+    if let Some(mut input) = input {
+        input.stop();
+    }
+    if let Some(mut ipc) = ipc {
+        ipc.stop();
     }
 }
 
-fn emit_assessment_record_now(
-    app: &AppHandle,
-    shared: &Arc<Mutex<ConsumerShared>>,
-    record: CounterStrafingAssessmentRecord,
-) {
-    let _ = app.emit("counter-strafing-assessment-record", &record);
-    if let Ok(guard) = shared.lock() {
-        guard.ipc_stream_queue.push_assessment_record(&record);
-        if let Some(signal) = guard.snapshot_signal.as_ref() {
-            signal.bump();
-        }
-    }
-}
-
-fn emit_stats_snapshots_coalesced(app: &AppHandle, shared: &Arc<Mutex<ConsumerShared>>) {
-    let should_emit = {
-        let mut guard = match shared.lock() {
-            Ok(guard) => guard,
-            Err(_) => return,
-        };
-        let now = Instant::now();
-        if guard
-            .last_stats_emit
-            .is_some_and(|t| now.duration_since(t) < SNAPSHOT_STATS_COALESCE)
-        {
-            false
-        } else {
-            guard.last_stats_emit = Some(now);
-            true
-        }
-    };
-    if !should_emit {
-        return;
-    }
-
-    let (shooting_snap, assessment_snap) = {
-        let runtime = app.state::<CounterStrafingRuntime>();
-        let inner = runtime.inner.lock().unwrap();
-        (
-            build_realtime_snapshot(&inner),
-            build_realtime_assessment_snapshot(&inner),
-        )
-    };
-    let _ = app.emit("counter-strafing-snapshot", shooting_snap);
-    let _ = app.emit("counter-strafing-assessment-snapshot", assessment_snap);
-}
-
-fn compute_recv_timeout(engine: Option<&CounterStrafingEngine>) -> Duration {
-    let now = win_input::qpc_secs();
-    if let Some(engine) = engine {
-        if let Some(due) = engine.next_sample_due_time() {
-            let wait_secs = (due - now).max(MIN_RECV_TIMEOUT.as_secs_f64());
-            let wait_secs = wait_secs.min(MAX_RECV_TIMEOUT.as_secs_f64());
-            return Duration::from_secs_f64(wait_secs);
-        }
-    }
-    MAX_RECV_TIMEOUT
-}
-
-fn process_single_event_locked(
-    inner: &mut RuntimeInner,
-    event: &InputEvent,
-    count_filtered_input: bool,
-) -> (
-    Option<ShootingErrorRecord>,
-    Option<CounterStrafingAssessmentRecord>,
-) {
-    let binding = event_to_binding(event);
-    let role = inner.settings.key_map.role_for_binding(&binding);
-    if let Some(role) = role {
-        let shooting = role == BindingRole::Fire;
-        let decision = inner.gsi.decision(shooting);
-        sync_context_mode(inner, decision.mode, event.time_secs);
-        let needs_last_shot_confirmation = shooting
-            && decision.mode == SampleContextMode::Enhanced
-            && decision.reason == Some(GsiIgnoreReason::EmptyMagazine);
-        if !decision.allowed && !needs_last_shot_confirmation {
-            let should_count = if shooting {
-                event.is_down
-            } else {
-                !event.is_down
-            };
-            if count_filtered_input && should_count {
-                if let Some(reason) = decision.reason {
-                    inner.gsi.record_ignored(reason);
-                }
-            }
-            reset_input_context(inner, event.time_secs);
-            return (None, None);
-        }
-    }
-
-    let mut assessment_record = None;
-    if let Some(role) = role {
-        if matches!(
-            role,
-            BindingRole::Left | BindingRole::Right | BindingRole::Forward | BindingRole::Back
-        ) {
-            let decision = inner.gsi.decision(false);
-            assessment_record = inner
-                .assessment_engine
-                .as_mut()
-                .and_then(|engine| engine.handle_movement(role, event.is_down, event.time_secs));
-            if let Some(record) = assessment_record.as_mut() {
-                record.context_mode = decision.mode;
-                if let Some(engine) = inner.assessment_engine.as_mut() {
-                    engine.update_last_record_context(record, decision.mode);
-                }
-            }
-        }
-    }
-
-    let shot_record = inner
-        .engine
-        .as_mut()
-        .and_then(|engine| engine.handle_event(*event));
-    (shot_record, assessment_record)
-}
-
-fn sync_context_mode(inner: &mut RuntimeInner, mode: SampleContextMode, _time: f64) {
-    if inner.context_mode != mode {
-        inner.context_mode = mode;
-        inner.context_generation = inner.context_generation.wrapping_add(1);
-        // A healthy GSI reconnect must not erase the velocity accumulated from valid
-        // in-game movement. Invalid contexts are reset separately at the rejection site.
-        if let Some(engine) = inner.assessment_engine.as_mut() {
-            engine.reset_input_state();
-        }
-    }
-}
-
-fn reset_input_context(inner: &mut RuntimeInner, time: f64) {
-    inner.context_generation = inner.context_generation.wrapping_add(1);
-    if let Some(engine) = inner.engine.as_mut() {
-        engine.reset_input_context(time);
-    }
-    if let Some(engine) = inner.assessment_engine.as_mut() {
-        engine.reset_input_state();
-    }
-}
-
-fn finalize_shot(
-    inner: &mut RuntimeInner,
-    mut record: ShootingErrorRecord,
-    time: f64,
-) -> Option<ShootingErrorRecord> {
-    let GsiDecision {
-        mode,
-        allowed,
-        reason,
-        weapon_name,
-        shot_confirmed,
-    } = inner.gsi.decision(true);
-    sync_context_mode(inner, mode, time);
-    if !allowed {
-        if let Some(engine) = inner.engine.as_mut() {
-            engine.discard_record(&record);
-        }
-        if let Some(reason) = reason {
-            inner.gsi.record_ignored(reason);
-        }
-        return None;
-    }
-    record.context_mode = mode;
-    record.weapon_name = weapon_name.clone();
-    record.shot_confirmed = shot_confirmed;
-    if shot_confirmed {
-        if let Some(weapon_name) = weapon_name.as_deref() {
-            inner.gsi.claim_shot_confirmation(weapon_name);
-        }
-    }
-    if let Some(engine) = inner.engine.as_mut() {
-        engine.update_last_record_context(&record, mode, weapon_name, shot_confirmed);
-    }
-    Some(record)
-}
-
-fn stage_shot(
-    inner: &mut RuntimeInner,
-    record: ShootingErrorRecord,
-    time: f64,
-    pending: &mut Vec<PendingShot>,
-    ready: &mut Vec<ShootingErrorRecord>,
-) {
-    let decision = inner.gsi.decision(true);
-    sync_context_mode(inner, decision.mode, time);
-    let needs_last_shot_confirmation = decision.mode == SampleContextMode::Enhanced
-        && !decision.allowed
-        && decision.reason == Some(GsiIgnoreReason::EmptyMagazine);
-    if needs_last_shot_confirmation {
-        if let Some(engine) = inner.engine.as_mut() {
-            engine.discard_record(&record);
-        }
-        pending.push(PendingShot {
-            record,
-            ready_at: Instant::now() + GSI_CONFIRM_DELAY,
-            context_generation: inner.context_generation,
-        });
-    } else if let Some(record) = finalize_shot(inner, record, time) {
-        ready.push(record);
-    }
-}
-
-fn flush_confirmed_shots(
-    app: &AppHandle,
-    shared: &Arc<Mutex<ConsumerShared>>,
-    pending: &mut Vec<PendingShot>,
-) -> bool {
-    let now = Instant::now();
-    let split_at = pending.partition_point(|shot| shot.ready_at <= now);
-    if split_at == 0 {
-        return false;
-    }
-    let due: Vec<_> = pending.drain(..split_at).collect();
-    let mut ready = Vec::new();
-    {
-        let runtime = app.state::<CounterStrafingRuntime>();
-        let mut inner = runtime.inner.lock().unwrap();
-        let current_mode = inner.gsi.decision(true).mode;
-        sync_context_mode(&mut inner, current_mode, win_input::qpc_secs());
-        for shot in due {
-            if shot.context_generation != inner.context_generation {
-                continue;
-            }
-            if let Some(engine) = inner.engine.as_mut() {
-                engine.restore_record(shot.record.clone());
-            }
-            if let Some(record) = finalize_shot(&mut inner, shot.record, win_input::qpc_secs()) {
-                ready.push(record);
-            }
-        }
-    }
-    for record in ready {
-        emit_shooting_record_now(app, shared, record);
-    }
-    true
-}
-
-fn drain_engine_shots_locked(
-    inner: &mut RuntimeInner,
-    now: f64,
-    pending: &mut Vec<PendingShot>,
-    out: &mut Vec<ShootingErrorRecord>,
-) {
-    let mut raw = Vec::new();
-    if let Some(engine) = inner.engine.as_mut() {
-        engine.drain_due_samples(now, &mut raw);
-    }
-    for record in raw {
-        stage_shot(inner, record, now, pending, out);
-    }
-}
-
-fn process_timeline_event_locked(
-    inner: &mut RuntimeInner,
-    event: &InputEvent,
-    pending_shots: &mut Vec<PendingShot>,
-    ready_shots: &mut Vec<ShootingErrorRecord>,
-    count_filtered_input: bool,
-) -> Option<CounterStrafingAssessmentRecord> {
-    // Settle samples due before this event while the previous input state is still active.
-    drain_engine_shots_locked(inner, event.time_secs, pending_shots, ready_shots);
-
-    let (shot, assessment) = process_single_event_locked(inner, event, count_filtered_input);
-    if let Some(record) = shot {
-        stage_shot(inner, record, event.time_secs, pending_shots, ready_shots);
-    }
-    assessment
-}
-
-fn dispatch_consumer_events(
-    app: &AppHandle,
-    shared: &Arc<Mutex<ConsumerShared>>,
-    events: Vec<InputEvent>,
-    pending_shots: &mut Vec<PendingShot>,
-    count_filtered_input: bool,
-) {
-    if events.is_empty() {
-        return;
-    }
-
-    let now = win_input::qpc_secs();
-    let mut had_any_record = false;
-
-    for event in &events {
-        let mut drained_shots = Vec::new();
-        let (assessment, ready_shots) = {
-            let runtime = app.state::<CounterStrafingRuntime>();
-            let mut inner = runtime.inner.lock().unwrap();
-            let assessment = process_timeline_event_locked(
-                &mut inner,
-                event,
-                pending_shots,
-                &mut drained_shots,
-                count_filtered_input,
-            );
-            (assessment, drained_shots)
-        };
-
-        if let Some(record) = assessment {
-            emit_assessment_record_now(app, shared, record);
-            had_any_record = true;
-        }
-        for record in ready_shots {
-            emit_shooting_record_now(app, shared, record);
-            had_any_record = true;
-        }
-    }
-
-    let mut final_shots = Vec::new();
-    {
-        let runtime = app.state::<CounterStrafingRuntime>();
-        let mut inner = runtime.inner.lock().unwrap();
-        let logical_now = events
-            .iter()
-            .map(|event| event.time_secs)
-            .fold(now, f64::max);
-        drain_engine_shots_locked(&mut inner, logical_now, pending_shots, &mut final_shots);
-    }
-    for record in final_shots {
-        emit_shooting_record_now(app, shared, record);
-        had_any_record = true;
-    }
-
-    if had_any_record {
-        emit_stats_snapshots_coalesced(app, shared);
-    } else {
-        let runtime = app.state::<CounterStrafingRuntime>();
-        let pending = {
-            let mut inner = runtime.inner.lock().unwrap();
-            collect_periodic_emissions(&mut inner)
-        };
-        flush_periodic_emissions(app, pending);
-    }
-}
-
-fn reconcile_stuck_inputs(
-    app: &AppHandle,
-    shared: &Arc<Mutex<ConsumerShared>>,
-    now: f64,
-    pending_shots: &mut Vec<PendingShot>,
-) {
-    let stuck_events = {
-        let runtime = app.state::<CounterStrafingRuntime>();
-        let inner = runtime.inner.lock().unwrap();
-        inner
-            .engine
-            .as_ref()
-            .map(|engine| {
-                let mut events = engine.collect_stuck_presses(
-                    &inner.settings.key_map,
-                    win_input::is_binding_physically_pressed,
-                    now,
-                );
-                events.extend(engine.collect_stuck_releases(
-                    &inner.settings.key_map,
-                    win_input::is_binding_physically_pressed,
-                    now,
-                ));
-                events
-            })
-            .unwrap_or_default()
-    };
-
-    if !stuck_events.is_empty() {
-        dispatch_consumer_events(app, shared, stuck_events, pending_shots, false);
-    }
-
-    let assessment_records = {
-        let runtime = app.state::<CounterStrafingRuntime>();
-        let mut inner = runtime.inner.lock().unwrap();
-        let key_map = inner.settings.key_map.clone();
-        let Some(assessment) = inner.assessment_engine.as_ref() else {
-            return;
-        };
-        let roles_to_release: Vec<_> = [
-            BindingRole::Left,
-            BindingRole::Right,
-            BindingRole::Forward,
-            BindingRole::Back,
-        ]
-        .into_iter()
-        .filter(|role| {
-            assessment.is_movement_pressed(*role)
-                && !win_input::is_binding_physically_pressed(key_map.binding_for_role(*role))
-        })
-        .collect();
-
-        if roles_to_release.is_empty() {
-            Vec::new()
-        } else {
-            let decision = inner.gsi.decision(false);
-            apply_reconciled_assessment_releases(&mut inner, &roles_to_release, decision, now)
-        }
-    };
-
-    let mut had_assessment = false;
-    for record in assessment_records {
-        emit_assessment_record_now(app, shared, record);
-        had_assessment = true;
-    }
-    if had_assessment {
-        emit_stats_snapshots_coalesced(app, shared);
-    }
-}
-
-fn apply_reconciled_assessment_releases(
-    inner: &mut RuntimeInner,
-    roles_to_release: &[BindingRole],
-    decision: GsiDecision,
-    now: f64,
-) -> Vec<CounterStrafingAssessmentRecord> {
-    sync_context_mode(inner, decision.mode, now);
-    if !decision.allowed {
-        // These releases are inferred by the stuck-key safety check, not received input.
-        // Reset stale state without presenting the idle reconciliation as filtered data.
-        reset_input_context(inner, now);
-        return Vec::new();
-    }
-
-    let Some(assessment) = inner.assessment_engine.as_mut() else {
-        return Vec::new();
-    };
-    let mut records = Vec::new();
-    for role in roles_to_release {
-        if let Some(record) = assessment.handle_movement(*role, false, now) {
-            records.push(record);
-        }
-    }
-    for record in &mut records {
-        record.context_mode = decision.mode;
-        assessment.update_last_record_context(record, decision.mode);
-    }
-    records
-}
-
-fn consumer_loop(
-    app: AppHandle,
-    rx: crossbeam_channel::Receiver<InputEvent>,
-    shared: Arc<Mutex<ConsumerShared>>,
-) {
-    let mut pending_shots = Vec::new();
-    while !shared.lock().unwrap().stop_flag.load(Ordering::SeqCst) {
-        let timeout = {
-            let runtime = app.state::<CounterStrafingRuntime>();
-            let inner = runtime.inner.lock().unwrap();
-            compute_recv_timeout(inner.engine.as_ref())
-        };
-        match rx.recv_timeout(timeout) {
-            Ok(event) => {
-                let runtime = app.state::<CounterStrafingRuntime>();
-                let handled_capture = {
-                    let mut inner = runtime.inner.lock().unwrap();
-                    if let Some(role) = inner.capturing_binding {
-                        if !event.is_down {
-                            continue;
-                        }
-                        let binding = event_to_binding(&event);
-                        inner.settings.key_map.set_binding(role, binding);
-                        let _ = save_counter_strafing_settings(&inner.settings);
-                        let settings_clone = inner.settings.clone();
-                        if let Some(engine) = inner.engine.as_mut() {
-                            engine.update_settings(settings_clone.clone());
-                        }
-                        if let Some(engine) = inner.assessment_engine.as_mut() {
-                            engine.update_settings(settings_clone);
-                        }
-                        inner.capturing_binding = None;
-                        let snap = build_snapshot(&inner);
-                        let capture_only = inner.capture_only_input;
-                        if capture_only {
-                            inner
-                                .stop_flag
-                                .as_ref()
-                                .map(|f| f.store(true, Ordering::SeqCst));
-                            inner.capture_only_input = false;
-                            inner.stop_flag = None;
-                            let input = inner.input.take();
-                            inner.consumer = None;
-                            drop(inner);
-                            if let Some(mut input) = input {
-                                thread::spawn(move || input.stop());
-                            }
-                            let _ = app.emit("counter-strafing-snapshot", snap.clone());
-                            let _ = app.emit("counter-strafing-status", snap);
-                            break;
-                        }
-                        drop(inner);
-                        let _ = app.emit("counter-strafing-snapshot", snap.clone());
-                        let _ = app.emit("counter-strafing-status", snap);
-                        true
-                    } else {
-                        false
-                    }
-                };
-
-                if handled_capture {
-                    continue;
-                }
-
-                let mut batch = vec![event];
-                while batch.len() < MAX_EVENT_BATCH {
-                    if let Ok(next) = rx.try_recv() {
-                        batch.push(next);
-                    } else {
-                        break;
-                    }
-                }
-                dispatch_consumer_events(&app, &shared, batch, &mut pending_shots, true);
-                if flush_confirmed_shots(&app, &shared, &mut pending_shots) {
-                    emit_stats_snapshots_coalesced(&app, &shared);
-                }
-            }
-            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
-                let now = win_input::qpc_secs();
-                reconcile_stuck_inputs(&app, &shared, now, &mut pending_shots);
-
-                let mut tick_shots = Vec::new();
-                {
-                    let runtime = app.state::<CounterStrafingRuntime>();
-                    let mut inner = runtime.inner.lock().unwrap();
-                    if inner.capturing_binding.is_none() {
-                        drain_engine_shots_locked(
-                            &mut inner,
-                            now,
-                            &mut pending_shots,
-                            &mut tick_shots,
-                        );
-                    }
-                }
-
-                let had_tick_shots = !tick_shots.is_empty();
-                for record in tick_shots {
-                    emit_shooting_record_now(&app, &shared, record);
-                }
-
-                let had_confirmed_shots = flush_confirmed_shots(&app, &shared, &mut pending_shots);
-
-                if had_tick_shots || had_confirmed_shots {
-                    emit_stats_snapshots_coalesced(&app, &shared);
-                } else {
-                    let runtime = app.state::<CounterStrafingRuntime>();
-                    let pending = {
-                        let mut inner = runtime.inner.lock().unwrap();
-                        collect_periodic_emissions(&mut inner)
-                    };
-                    flush_periodic_emissions(&app, pending);
-                }
-            }
-            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
-        }
-    }
-}
-
-fn event_to_binding(event: &InputEvent) -> InputBinding {
-    match event.source {
-        InputSource::Keyboard(vk) => InputBinding::keyboard(vk, vk_label(vk)),
-        InputSource::Mouse(button) => InputBinding::mouse(button, mouse_label(button)),
-    }
-}
-
-#[derive(Default)]
-struct PeriodicEmissions {
-    snapshot: Option<CounterStrafingSnapshot>,
-    assessment_snapshot: Option<CounterStrafingAssessmentSnapshot>,
-    snapshot_signal: Option<ipc_server::SnapshotSignal>,
-}
-
-fn collect_periodic_emissions(inner: &mut RuntimeInner) -> PeriodicEmissions {
-    let mut pending = PeriodicEmissions::default();
-    let should_emit_snapshot = inner
-        .last_snapshot_emit
-        .map(|t| t.elapsed() >= SNAPSHOT_EMIT_INTERVAL)
-        .unwrap_or(true);
-    if should_emit_snapshot {
-        inner.last_snapshot_emit = Some(Instant::now());
-        pending.snapshot = Some(build_realtime_snapshot(inner));
-    }
-
-    let should_emit_assessment = inner
-        .last_assessment_snapshot_emit
-        .map(|t| t.elapsed() >= SNAPSHOT_EMIT_INTERVAL)
-        .unwrap_or(true);
-    if should_emit_assessment {
-        inner.last_assessment_snapshot_emit = Some(Instant::now());
-        pending.assessment_snapshot = Some(build_realtime_assessment_snapshot(inner));
-    }
-
-    if pending.snapshot.is_some() || pending.assessment_snapshot.is_some() {
-        pending.snapshot_signal = inner.snapshot_signal.clone();
-    }
-    pending
-}
-
-fn flush_periodic_emissions(app: &AppHandle, pending: PeriodicEmissions) {
-    let should_bump = pending.snapshot.is_some() || pending.assessment_snapshot.is_some();
-    if let Some(snap) = pending.snapshot {
-        let _ = app.emit("counter-strafing-snapshot", snap);
-    }
-    if let Some(snap) = pending.assessment_snapshot {
-        let _ = app.emit("counter-strafing-assessment-snapshot", snap);
-    }
-    if should_bump {
-        if let Some(signal) = pending.snapshot_signal {
-            signal.bump();
-        }
-    }
-}
-
-fn build_snapshot(inner: &RuntimeInner) -> CounterStrafingSnapshot {
-    let mut snap = if let Some(engine) = &inner.engine {
-        engine.snapshot(
-            inner.active,
-            inner.listening,
-            inner.hud_visible,
-            inner.capturing_binding,
-        )
-    } else if let Some(retained) = &inner.retained_snapshot {
-        let mut retained = retained.clone();
-        retained.active = inner.active;
-        retained.listening = inner.listening;
-        retained.hud_visible = inner.hud_visible;
-        retained.capturing_binding = inner.capturing_binding;
-        retained.fire_active = false;
-        retained
-    } else {
-        CounterStrafingSnapshot {
-            active: inner.active,
-            listening: inner.listening,
-            hud_visible: inner.hud_visible,
-            capturing_binding: inner.capturing_binding,
-            ..Default::default()
-        }
-    };
-    snap.hud_locked = inner.settings.hud_locked;
-    snap.locale = normalized_locale(&inner.locale).to_string();
-    snap.hud_show_stable_bars = inner.settings.hud_show_stable_bars;
-    snap.hud_show_tap_markers = inner.settings.hud_show_tap_markers;
-    snap.assessment_hud_visible = inner.assessment_hud_visible;
-    snap.assessment_hud_locked = inner.settings.assessment_hud_locked;
-    snap.gsi_status = inner.gsi.status();
-    apply_hud_display_to_snapshot(&mut snap, &inner.settings);
-    snap
-}
-
-fn build_assessment_snapshot(inner: &RuntimeInner) -> CounterStrafingAssessmentSnapshot {
-    let mut snap = if let Some(engine) = &inner.assessment_engine {
-        engine.snapshot(inner.active, inner.listening, inner.assessment_hud_visible)
-    } else if let Some(retained) = &inner.retained_assessment_snapshot {
-        let mut retained = retained.clone();
-        retained.active = inner.active;
-        retained.listening = inner.listening;
-        retained.hud_visible = inner.assessment_hud_visible;
-        retained
-    } else {
-        CounterStrafingAssessmentSnapshot {
-            active: inner.active,
-            listening: inner.listening,
-            hud_visible: inner.assessment_hud_visible,
-            ..Default::default()
-        }
-    };
-    snap.locale = normalized_locale(&inner.locale).to_string();
-    snap.hud_locked = inner.settings.assessment_hud_locked;
-    apply_hud_display_to_assessment_snapshot(&mut snap, &inner.settings);
-    snap
-}
-
-fn clear_session_data_locked(inner: &mut RuntimeInner) {
-    if let Some(engine) = inner.engine.as_mut() {
-        engine.clear_records();
-    }
-    if let Some(engine) = inner.assessment_engine.as_mut() {
-        engine.clear_records();
-    }
-    inner.retained_snapshot = None;
-    inner.retained_assessment_snapshot = None;
-    inner.gsi.clear_ignored();
-}
-
-fn build_realtime_snapshot(inner: &RuntimeInner) -> CounterStrafingSnapshot {
-    let mut snapshot = build_snapshot(inner);
-    snapshot.shot_records = tail_records(snapshot.shot_records, REALTIME_RECORD_TAIL);
-    snapshot
-}
-
-fn build_realtime_assessment_snapshot(inner: &RuntimeInner) -> CounterStrafingAssessmentSnapshot {
-    let mut snapshot = build_assessment_snapshot(inner);
-    snapshot.records = tail_records(snapshot.records, REALTIME_RECORD_TAIL);
-    snapshot
-}
-
-fn normalized_locale(locale: &str) -> &'static str {
-    if locale.eq_ignore_ascii_case("en-US") {
-        "en-US"
-    } else {
-        "zh-CN"
-    }
-}
-
-const WIDGET_IPC_TAIL: usize = 32;
-
-fn tail_records<T: Clone>(records: Vec<T>, limit: usize) -> Vec<T> {
-    if records.len() <= limit {
-        records
-    } else {
-        records[records.len() - limit..].to_vec()
-    }
-}
-
-fn build_gamebar_ipc_snapshot(inner: &RuntimeInner) -> GameBarIpcSnapshot {
-    let mut assessment = build_assessment_snapshot(inner);
-    assessment.records = tail_records(assessment.records, WIDGET_IPC_TAIL);
-
-    let shooting_snap = build_snapshot(inner);
-    let shooting = ShootingHudIpcSnapshot {
-        shot_records: tail_records(shooting_snap.shot_records, WIDGET_IPC_TAIL),
-        avg_error: shooting_snap.avg_error,
-        stable_rate: shooting_snap.stable_rate,
-        hud_show_stable_bars: shooting_snap.hud_show_stable_bars,
-        hud_show_tap_markers: shooting_snap.hud_show_tap_markers,
-        last_shot: shooting_snap.last_shot,
-    };
-    let layout = gamebar_layout_from_settings(&inner.settings);
-    GameBarIpcSnapshot {
-        assessment,
-        shooting: Some(shooting),
-        layout,
-    }
-}
-
-fn schedule_deferred_hud_show(app: AppHandle, show_shooting: bool, show_assessment: bool) {
-    if !show_shooting && !show_assessment {
-        return;
-    }
-
-    std::thread::Builder::new()
-        .name("counter-strafing-hud-show".into())
-        .spawn(move || {
-            for _ in 0..50 {
-                let app_for_main = app.clone();
-                let show_shooting = show_shooting;
-                let show_assessment = show_assessment;
-                let result = app.run_on_main_thread(move || {
-                    if show_assessment {
-                        let _ = show_assessment_hud_inner(&app_for_main);
-                    }
-                    if show_shooting {
-                        let _ = show_hud_inner(&app_for_main);
-                    }
-                });
-                if result.is_ok() {
-                    let shooting_ready =
-                        !show_shooting || app.get_webview_window(HUD_WINDOW_LABEL).is_some();
-                    let assessment_ready = !show_assessment
-                        || app
-                            .get_webview_window(ASSESSMENT_HUD_WINDOW_LABEL)
-                            .is_some();
-                    if shooting_ready && assessment_ready {
-                        break;
-                    }
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-        })
-        .ok();
-}
-
-fn show_hud_inner(app: &AppHandle) -> Result<CounterStrafingSnapshot, String> {
-    if app.get_webview_window(HUD_WINDOW_LABEL).is_none() {
-        init_hud_window(app)?;
-    }
-
-    let mut settings = load_counter_strafing_settings()?;
-
-    let window = app
-        .get_webview_window(HUD_WINDOW_LABEL)
-        .ok_or_else(|| "HUD 窗口不存在".to_string())?;
-
-    capture_shooting_hud_bounds_from_window_if_missing(&window, &mut settings);
-    apply_hud_bounds(&window, &settings);
-    window.show().map_err(|e| format!("显示 HUD 失败: {e}"))?;
-    sync_hud_window(&window, &settings);
-    let _ = app.emit_to(HUD_WINDOW_LABEL, HUD_LOCATE_EVENT, ());
-
-    let snap = {
-        let runtime = app.state::<CounterStrafingRuntime>();
-        let mut inner = runtime.inner.lock().unwrap();
-        inner.hud_visible = true;
-        settings.hud_visible = true;
-        inner.settings = settings;
-        let _ = save_counter_strafing_settings(&inner.settings);
-        build_snapshot(&inner)
-    };
-    let _ = app.emit("counter-strafing-status", snap.clone());
-    Ok(snap)
-}
-
-fn show_assessment_hud_inner(app: &AppHandle) -> Result<CounterStrafingAssessmentSnapshot, String> {
-    if app
-        .get_webview_window(ASSESSMENT_HUD_WINDOW_LABEL)
-        .is_none()
-    {
-        init_assessment_hud_window(app)?;
-    }
-
-    let mut settings = load_counter_strafing_settings()?;
-
-    let window = app
-        .get_webview_window(ASSESSMENT_HUD_WINDOW_LABEL)
-        .ok_or_else(|| "急停评估 HUD 窗口不存在".to_string())?;
-
-    capture_assessment_hud_bounds_from_window_if_missing(&window, &mut settings);
-    apply_assessment_hud_bounds(&window, &settings);
-    window
-        .show()
-        .map_err(|e| format!("显示急停评估 HUD 失败: {e}"))?;
-    settings.assessment_hud_visible = true;
-    sync_assessment_hud_window(&window, &settings);
-    let _ = app.emit_to(ASSESSMENT_HUD_WINDOW_LABEL, HUD_LOCATE_EVENT, ());
-
-    let shooting_visible = {
-        let runtime = app.state::<CounterStrafingRuntime>();
-        let inner = runtime.inner.lock().unwrap();
-        inner.hud_visible
-    };
-    if shooting_visible && !shooting_hud_bounds_complete(&settings) {
-        if let Some(shooting) = app.get_webview_window(HUD_WINDOW_LABEL) {
-            capture_shooting_hud_bounds_from_window_if_missing(&shooting, &mut settings);
-            if !shooting_hud_bounds_complete(&settings) {
-                sync_hud_window(&shooting, &settings);
-            }
-        }
-    }
-
-    let snap = {
-        let runtime = app.state::<CounterStrafingRuntime>();
-        let mut inner = runtime.inner.lock().unwrap();
-        inner.assessment_hud_visible = true;
-        settings.assessment_hud_visible = true;
-        inner.settings = settings;
-        let _ = save_counter_strafing_settings(&inner.settings);
-        build_assessment_snapshot(&inner)
-    };
-    let _ = app.emit("counter-strafing-assessment-snapshot", snap.clone());
-    Ok(snap)
-}
-
-fn run_hud_command_on_main_thread<T, F>(app: &AppHandle, f: F) -> Result<T, String>
-where
-    T: Send + 'static,
-    F: FnOnce(&AppHandle) -> Result<T, String> + Send + 'static,
-{
-    let (tx, rx) = std::sync::mpsc::sync_channel::<Result<T, String>>(1);
-    let app_for_main = app.clone();
-    app.run_on_main_thread(move || {
-        let _ = tx.send(f(&app_for_main));
-    })
-    .map_err(|e| format!("调度 HUD 主线程任务失败: {e}"))?;
-    rx.recv()
-        .map_err(|e| format!("HUD 主线程任务未返回: {e}"))?
-}
-
-pub fn init_hud_window(app: &AppHandle) -> Result<(), String> {
-    if app.get_webview_window(HUD_WINDOW_LABEL).is_some() {
-        return Ok(());
-    }
-
-    let window = WebviewWindowBuilder::new(
-        app,
-        HUD_WINDOW_LABEL,
-        WebviewUrl::App("counter-strafing-hud.html".into()),
-    )
-    .title("")
-    .decorations(false)
-    .transparent(true)
-    .shadow(false)
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .resizable(true)
-    .closable(false)
-    .minimizable(false)
-    .maximizable(false)
-    .visible(false)
-    .focused(false)
-    .inner_size(HUD_WIDTH, HUD_HEIGHT)
-    .build()
-    .map_err(|e| format!("创建 HUD 窗口失败: {e}"))?;
-
-    hud_window::harden_hud_window(&window);
-
-    let settings = load_counter_strafing_settings().unwrap_or_default();
-    sync_hud_window(&window, &settings);
-
-    Ok(())
-}
-
-pub fn init_assessment_hud_window(app: &AppHandle) -> Result<(), String> {
-    if app
-        .get_webview_window(ASSESSMENT_HUD_WINDOW_LABEL)
-        .is_some()
-    {
-        return Ok(());
-    }
-
-    let window = WebviewWindowBuilder::new(
-        app,
-        ASSESSMENT_HUD_WINDOW_LABEL,
-        WebviewUrl::App("counter-strafing-assessment-hud.html".into()),
-    )
-    .title("")
-    .decorations(false)
-    .transparent(true)
-    .shadow(false)
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .resizable(true)
-    .closable(false)
-    .minimizable(false)
-    .maximizable(false)
-    .visible(false)
-    .focused(false)
-    .inner_size(ASSESSMENT_HUD_WIDTH, ASSESSMENT_HUD_HEIGHT)
-    .build()
-    .map_err(|e| format!("创建急停评估 HUD 窗口失败: {e}"))?;
-
-    hud_window::harden_hud_window(&window);
-
-    let settings = load_counter_strafing_settings().unwrap_or_default();
-    sync_assessment_hud_window(&window, &settings);
-
-    Ok(())
-}
-
-fn sync_assessment_hud_window(window: &tauri::WebviewWindow, settings: &CounterStrafingSettings) {
-    hud_window::harden_hud_window(window);
-    apply_assessment_hud_bounds(window, settings);
-    let _ = window.set_ignore_cursor_events(settings.assessment_hud_locked);
-}
-
-fn apply_assessment_hud_bounds(window: &tauri::WebviewWindow, settings: &CounterStrafingSettings) {
-    if let (Some(x), Some(y), Some(width), Some(height)) = (
-        settings.assessment_hud_x,
-        settings.assessment_hud_y,
-        settings.assessment_hud_width,
-        settings.assessment_hud_height,
-    ) {
-        let _ = window.set_size(tauri::Size::Physical(tauri::PhysicalSize {
-            width: clamp_hud_width(width).round() as u32,
-            height: clamp_hud_height(height).round() as u32,
-        }));
-        let _ = window.set_position(tauri::Position::Physical(tauri::PhysicalPosition { x, y }));
-        return;
-    }
-
-    let logical_w = settings
-        .assessment_hud_width
-        .unwrap_or(ASSESSMENT_HUD_WIDTH);
-    let logical_h = settings
-        .assessment_hud_height
-        .unwrap_or(ASSESSMENT_HUD_HEIGHT);
-    let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize {
-        width: logical_w,
-        height: logical_h,
-    }));
-    let (width, height) = window
-        .inner_size()
-        .map(|size| (size.width as i32, size.height as i32))
-        .unwrap_or((logical_w.round() as i32, logical_h.round() as i32));
-    position_hud_window(window, settings.assessment_hud_anchor, width, height);
-}
-
-fn preserve_assessment_hud_bounds(
-    target: &mut CounterStrafingSettings,
-    source: &CounterStrafingSettings,
-) {
-    let disk = load_counter_strafing_settings().unwrap_or_default();
-    let saved_x = source.assessment_hud_x.or(disk.assessment_hud_x);
-    let saved_y = source.assessment_hud_y.or(disk.assessment_hud_y);
-    let saved_w = source.assessment_hud_width.or(disk.assessment_hud_width);
-    let saved_h = source.assessment_hud_height.or(disk.assessment_hud_height);
-
-    if target.assessment_hud_x.is_none() {
-        target.assessment_hud_x = saved_x;
-    }
-    if target.assessment_hud_y.is_none() {
-        target.assessment_hud_y = saved_y;
-    }
-    if target.assessment_hud_width.is_none() {
-        target.assessment_hud_width = saved_w;
-    }
-    if target.assessment_hud_height.is_none() {
-        target.assessment_hud_height = saved_h;
-    }
-}
-
-fn sync_hud_window(window: &tauri::WebviewWindow, settings: &CounterStrafingSettings) {
-    hud_window::harden_hud_window(window);
-    apply_hud_bounds(window, settings);
-    let _ = window.set_ignore_cursor_events(settings.hud_locked);
-}
-
-fn apply_hud_bounds(window: &tauri::WebviewWindow, settings: &CounterStrafingSettings) {
-    if let (Some(x), Some(y), Some(width), Some(height)) = (
-        settings.hud_x,
-        settings.hud_y,
-        settings.hud_width,
-        settings.hud_height,
-    ) {
-        let _ = window.set_size(tauri::Size::Physical(tauri::PhysicalSize {
-            width: clamp_hud_width(width).round() as u32,
-            height: clamp_hud_height(height).round() as u32,
-        }));
-        let _ = window.set_position(tauri::Position::Physical(tauri::PhysicalPosition { x, y }));
-        return;
-    }
-
-    let logical_w = settings.hud_width.unwrap_or(HUD_WIDTH);
-    let logical_h = settings.hud_height.unwrap_or(HUD_HEIGHT);
-    let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize {
-        width: logical_w,
-        height: logical_h,
-    }));
-    let (width, height) = window
-        .inner_size()
-        .map(|size| (size.width as i32, size.height as i32))
-        .unwrap_or((logical_w.round() as i32, logical_h.round() as i32));
-    let (x, y) = if settings.assessment_hud_visible
-        && settings.assessment_hud_x.is_none()
-        && settings.assessment_hud_y.is_none()
-    {
-        shooting_hud_position_below_assessment(window.app_handle(), settings, width, height)
-    } else {
-        let rect = win_input::resolve_hud_target_rect();
-        hud_position(&rect, settings.hud_anchor, width, height)
-    };
-    let _ = window.set_position(tauri::Position::Physical(tauri::PhysicalPosition { x, y }));
-}
-
-fn preserve_hud_bounds(target: &mut CounterStrafingSettings, source: &CounterStrafingSettings) {
-    let disk = load_counter_strafing_settings().unwrap_or_default();
-    let saved_x = source.hud_x.or(disk.hud_x);
-    let saved_y = source.hud_y.or(disk.hud_y);
-    let saved_w = source.hud_width.or(disk.hud_width);
-    let saved_h = source.hud_height.or(disk.hud_height);
-
-    if target.hud_x.is_none() {
-        target.hud_x = saved_x;
-    }
-    if target.hud_y.is_none() {
-        target.hud_y = saved_y;
-    }
-    if target.hud_width.is_none() {
-        target.hud_width = saved_w;
-    }
-    if target.hud_height.is_none() {
-        target.hud_height = saved_h;
-    }
-}
-
-fn position_hud_window(window: &tauri::WebviewWindow, anchor: HudAnchor, width: i32, height: i32) {
-    let rect = win_input::resolve_hud_target_rect();
-    let (x, y) = hud_position(&rect, anchor, width, height);
-    let _ = window.set_position(tauri::Position::Physical(tauri::PhysicalPosition { x, y }));
-}
-
-fn hud_position(rect: &ScreenRect, anchor: HudAnchor, width: i32, height: i32) -> (i32, i32) {
-    let x = match anchor {
-        HudAnchor::TopLeft | HudAnchor::BottomLeft => rect.x + HUD_MARGIN,
-        HudAnchor::TopCenter | HudAnchor::BottomCenter => rect.x + (rect.width - width) / 2,
-        HudAnchor::TopRight | HudAnchor::BottomRight => rect.x + rect.width - width - HUD_MARGIN,
-    };
-    let y = match anchor {
-        HudAnchor::TopLeft | HudAnchor::TopCenter | HudAnchor::TopRight => rect.y + HUD_MARGIN,
-        HudAnchor::BottomLeft | HudAnchor::BottomCenter | HudAnchor::BottomRight => {
-            rect.y + rect.height - height - HUD_MARGIN
-        }
-    };
-    (x, y)
-}
-
-fn assessment_hud_rect(settings: &CounterStrafingSettings) -> (i32, i32, i32, i32) {
-    if let (Some(x), Some(y), Some(width), Some(height)) = (
-        settings.assessment_hud_x,
-        settings.assessment_hud_y,
-        settings.assessment_hud_width,
-        settings.assessment_hud_height,
-    ) {
-        return (
-            x,
-            y,
-            clamp_hud_width(width).round() as i32,
-            clamp_hud_height(height).round() as i32,
-        );
-    }
-
-    let logical_w = settings
-        .assessment_hud_width
-        .unwrap_or(ASSESSMENT_HUD_WIDTH);
-    let logical_h = settings
-        .assessment_hud_height
-        .unwrap_or(ASSESSMENT_HUD_HEIGHT);
-    let width = logical_w.round() as i32;
-    let height = logical_h.round() as i32;
-    let rect = win_input::resolve_hud_target_rect();
-    let (x, y) = hud_position(&rect, settings.assessment_hud_anchor, width, height);
-    (x, y, width, height)
-}
-
-fn shooting_hud_position_below_assessment(
-    app: &AppHandle,
-    settings: &CounterStrafingSettings,
-    shooting_width: i32,
-    _shooting_height: i32,
-) -> (i32, i32) {
-    if let Some(assessment) = app.get_webview_window(ASSESSMENT_HUD_WINDOW_LABEL) {
-        if let (Ok(pos), Ok(size)) = (assessment.outer_position(), assessment.inner_size()) {
-            let center_x = pos.x + size.width as i32 / 2;
-            let x = center_x - shooting_width / 2;
-            let y = pos.y + size.height as i32 + HUD_STACK_GAP;
-            return (x, y);
-        }
-    }
-
-    let (assessment_x, assessment_y, assessment_w, assessment_h) = assessment_hud_rect(settings);
-    let center_x = assessment_x + assessment_w / 2;
-    let x = center_x - shooting_width / 2;
-    let y = assessment_y + assessment_h + HUD_STACK_GAP;
-    (x, y)
-}
-
+include!("runtime/input_pipeline.rs");
+include!("runtime/hud_windows.rs");
 #[tauri::command]
-pub fn load_counter_strafing_settings_cmd() -> Result<CounterStrafingSettings, String> {
-    load_counter_strafing_settings()
+pub fn load_counter_strafing_settings_cmd(
+    state: State<'_, CounterStrafingRuntime>,
+) -> Result<CounterStrafingSettings, String> {
+    Ok(state.inner.lock().unwrap().settings.clone())
 }
 
 #[tauri::command]
@@ -2057,6 +2010,13 @@ pub fn get_gamebar_widget_connection_status(
     state: State<'_, CounterStrafingRuntime>,
 ) -> ipc_server::GameBarWidgetConnectionStatus {
     state.gamebar_widget_connection_status()
+}
+
+#[tauri::command]
+pub fn get_gamebar_widget_runtime(
+    state: State<'_, CounterStrafingRuntime>,
+) -> WidgetRuntimeSnapshot {
+    state.widget_runtime_snapshot()
 }
 
 #[tauri::command]
@@ -2105,11 +2065,136 @@ pub async fn start_counter_strafing(
 
 #[tauri::command]
 pub async fn stop_counter_strafing(app: AppHandle) -> Result<CounterStrafingSnapshot, String> {
-    Ok(tauri::async_runtime::spawn_blocking(move || {
-        app.state::<CounterStrafingRuntime>().stop(&app)
+    tauri::async_runtime::spawn_blocking(move || app.state::<CounterStrafingRuntime>().stop(&app))
+        .await
+        .map_err(|e| format!("停止急停记录失败: {e}"))?
+}
+
+#[tauri::command]
+pub fn get_recoil_trace_snapshot(state: State<'_, CounterStrafingRuntime>) -> RecoilTraceSnapshot {
+    state.recoil_snapshot()
+}
+
+#[tauri::command]
+pub fn get_hud_layout(state: State<'_, CounterStrafingRuntime>) -> HudLayoutDocumentV3 {
+    state.hud_layout()
+}
+
+#[tauri::command]
+pub async fn apply_hud_layout(
+    app: AppHandle,
+    layout: HudLayoutDocumentV3,
+) -> Result<HudLayoutDocumentV3, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<CounterStrafingRuntime>()
+            .apply_hud_layout(&app, layout)
     })
     .await
-    .map_err(|e| format!("停止急停记录失败: {e}"))?)
+    .map_err(|error| format!("应用 HUD 布局失败: {error}"))?
+}
+
+#[tauri::command]
+pub fn preview_desktop_hud_geometry(
+    state: State<'_, CounterStrafingRuntime>,
+    app: AppHandle,
+    placement: DesktopHudPlacement,
+) -> Result<(), String> {
+    state.preview_desktop_hud_geometry(&app, placement)
+}
+
+#[tauri::command]
+pub async fn preview_gamebar_hud_layout(app: AppHandle, layout: HudLayoutDocumentV3) {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        app.state::<CounterStrafingRuntime>()
+            .preview_gamebar_hud_layout(&app, layout)
+    })
+    .await;
+}
+
+#[tauri::command]
+pub fn reset_hud_layout(
+    state: State<'_, CounterStrafingRuntime>,
+    app: AppHandle,
+) -> Result<HudLayoutDocumentV3, String> {
+    state.reset_hud_layout(&app)
+}
+
+#[tauri::command]
+pub fn request_gamebar_layout_size(
+    state: State<'_, CounterStrafingRuntime>,
+) -> GameBarLayoutSizeRequest {
+    state.request_gamebar_layout_size()
+}
+
+#[tauri::command]
+pub async fn start_recoil_trace(
+    app: AppHandle,
+    show_hud: Option<bool>,
+) -> Result<RecoilTraceSnapshot, String> {
+    let show_hud = show_hud.unwrap_or(true);
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<CounterStrafingRuntime>()
+            .start_recoil_trace(app.clone(), show_hud)
+    })
+    .await
+    .map_err(|error| format!("启动输入分析模块失败: {error}"))?
+}
+
+#[tauri::command]
+pub async fn stop_recoil_trace(app: AppHandle) -> Result<RecoilTraceSnapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<CounterStrafingRuntime>()
+            .stop_recoil_trace(&app)
+    })
+    .await
+    .map_err(|error| format!("停止压枪轨迹记录失败: {error}"))?
+}
+
+#[tauri::command]
+pub fn clear_recoil_trace_records(
+    state: State<'_, CounterStrafingRuntime>,
+    app: AppHandle,
+) -> RecoilTraceSnapshot {
+    state.clear_recoil_trace(&app)
+}
+
+#[tauri::command]
+pub fn get_air_strafe_sync_snapshot(
+    state: State<'_, CounterStrafingRuntime>,
+) -> AirStrafeSyncSnapshot {
+    state.air_sync_snapshot()
+}
+
+#[tauri::command]
+pub async fn start_air_strafe_sync(
+    app: AppHandle,
+    show_hud: Option<bool>,
+) -> Result<AirStrafeSyncSnapshot, String> {
+    let show_hud = show_hud.unwrap_or(true);
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<CounterStrafingRuntime>()
+            .start_air_strafe_sync(app.clone(), show_hud)
+    })
+    .await
+    .map_err(|error| format!("start air-strafe sync failed: {error}"))?
+}
+
+#[tauri::command]
+pub async fn stop_air_strafe_sync(app: AppHandle) -> Result<AirStrafeSyncSnapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<CounterStrafingRuntime>()
+            .stop_air_strafe_sync(&app)
+    })
+    .await
+    .map_err(|error| format!("停止空中同步失败: {error}"))?
+}
+
+#[tauri::command]
+pub fn clear_air_strafe_sync_records(
+    state: State<'_, CounterStrafingRuntime>,
+    app: AppHandle,
+) -> AirStrafeSyncSnapshot {
+    state.clear_air_strafe_sync(&app)
 }
 
 #[tauri::command]
@@ -2148,12 +2233,87 @@ pub fn hide_counter_strafing_desktop_overlays(
 #[tauri::command]
 pub fn save_hud_bounds(
     state: State<'_, CounterStrafingRuntime>,
+    app: AppHandle,
     x: i32,
     y: i32,
     width: f64,
     height: f64,
 ) -> Result<(), String> {
-    state.save_hud_bounds(x, y, width, height)
+    state.save_hud_bounds(&app, x, y, width, height)
+}
+
+#[tauri::command]
+pub fn save_recoil_trace_hud_bounds(
+    state: State<'_, CounterStrafingRuntime>,
+    app: AppHandle,
+    x: i32,
+    y: i32,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    save_analysis_hud_bounds(
+        &state,
+        &app,
+        AnalysisHudKind::RecoilTrace,
+        x,
+        y,
+        width,
+        height,
+    )
+}
+
+#[tauri::command]
+pub fn save_air_strafe_sync_hud_bounds(
+    state: State<'_, CounterStrafingRuntime>,
+    app: AppHandle,
+    x: i32,
+    y: i32,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    save_analysis_hud_bounds(
+        &state,
+        &app,
+        AnalysisHudKind::AirStrafeSync,
+        x,
+        y,
+        width,
+        height,
+    )
+}
+
+async fn show_analysis_hud(app: AppHandle, kind: AnalysisHudKind) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        run_hud_command_on_main_thread(&app, move |app| show_analysis_hud_inner(app, kind))
+    })
+    .await
+    .map_err(|error| format!("显示 HUD 失败: {error}"))?
+}
+
+#[tauri::command]
+pub async fn show_recoil_trace_hud(app: AppHandle) -> Result<(), String> {
+    show_analysis_hud(app, AnalysisHudKind::RecoilTrace).await
+}
+
+#[tauri::command]
+pub async fn show_air_strafe_sync_hud(app: AppHandle) -> Result<(), String> {
+    show_analysis_hud(app, AnalysisHudKind::AirStrafeSync).await
+}
+
+#[tauri::command]
+pub fn hide_recoil_trace_hud(
+    state: State<'_, CounterStrafingRuntime>,
+    app: AppHandle,
+) -> Result<(), String> {
+    hide_analysis_hud(&state, &app, AnalysisHudKind::RecoilTrace)
+}
+
+#[tauri::command]
+pub fn hide_air_strafe_sync_hud(
+    state: State<'_, CounterStrafingRuntime>,
+    app: AppHandle,
+) -> Result<(), String> {
+    hide_analysis_hud(&state, &app, AnalysisHudKind::AirStrafeSync)
 }
 
 #[tauri::command]
@@ -2220,12 +2380,13 @@ pub fn hide_counter_strafing_assessment_hud(
 #[tauri::command]
 pub fn save_counter_strafing_assessment_hud_bounds(
     state: State<'_, CounterStrafingRuntime>,
+    app: AppHandle,
     x: i32,
     y: i32,
     width: f64,
     height: f64,
 ) -> Result<(), String> {
-    state.save_assessment_hud_bounds(x, y, width, height)
+    state.save_assessment_hud_bounds(&app, x, y, width, height)
 }
 
 #[cfg(test)]
@@ -2243,6 +2404,7 @@ mod tests {
     fn test_inner() -> RuntimeInner {
         let settings = CounterStrafingSettings::default();
         RuntimeInner {
+            counter_strafing_listening: true,
             engine: Some(CounterStrafingEngine::new(settings.clone())),
             settings,
             ..Default::default()
@@ -2272,6 +2434,23 @@ mod tests {
     }
 
     #[test]
+    fn filter_only_updates_use_the_non_blocking_settings_path() {
+        let previous = CounterStrafingSettings::default();
+        let mut filter_only = previous.clone();
+        filter_only.gsi_enhancement_enabled = !previous.gsi_enhancement_enabled;
+        assert!(settings_differ_only_by_input_filter(
+            &previous,
+            &filter_only
+        ));
+
+        filter_only.air_sync_noise_threshold += 1;
+        assert!(!settings_differ_only_by_input_filter(
+            &previous,
+            &filter_only
+        ));
+    }
+
+    #[test]
     fn retained_snapshots_remain_visible_after_engines_are_released() {
         let mut inner = test_inner();
         inner.assessment_engine =
@@ -2283,12 +2462,60 @@ mod tests {
 
         inner.engine = None;
         inner.assessment_engine = None;
+        inner.counter_strafing_listening = false;
         inner.retained_snapshot = Some(retained_shooting);
         inner.retained_assessment_snapshot = Some(retained_assessment);
 
         assert_eq!(build_snapshot(&inner).avg_error, 0.42);
         assert_eq!(build_assessment_snapshot(&inner).avg_diff_ms, -8.0);
         assert!(!build_snapshot(&inner).listening);
+    }
+
+    #[test]
+    fn appearance_updates_preserve_current_hud_bounds_over_stale_form_values() {
+        let mut current = CounterStrafingSettings::default();
+        current.hud_x = Some(720);
+        current.hud_y = Some(360);
+        current.hud_width = Some(420.0);
+        current.hud_height = Some(132.0);
+        current.assessment_hud_x = Some(80);
+        current.assessment_hud_y = Some(96);
+        current.assessment_hud_width = Some(380.0);
+        current.assessment_hud_height = Some(124.0);
+
+        let mut stale_form = CounterStrafingSettings::default();
+        stale_form.hud_x = Some(960);
+        stale_form.hud_y = Some(12);
+        stale_form.hud_width = Some(360.0);
+        stale_form.hud_height = Some(116.0);
+        stale_form.assessment_hud_x = Some(960);
+        stale_form.assessment_hud_y = Some(132);
+        stale_form.assessment_hud_width = Some(360.0);
+        stale_form.assessment_hud_height = Some(116.0);
+        stale_form.hud_stat_text_scale = 1.25;
+
+        preserve_hud_bounds(&mut stale_form, &current);
+        preserve_assessment_hud_bounds(&mut stale_form, &current);
+
+        assert_eq!(
+            (
+                stale_form.hud_x,
+                stale_form.hud_y,
+                stale_form.hud_width,
+                stale_form.hud_height,
+            ),
+            (Some(720), Some(360), Some(420.0), Some(132.0))
+        );
+        assert_eq!(
+            (
+                stale_form.assessment_hud_x,
+                stale_form.assessment_hud_y,
+                stale_form.assessment_hud_width,
+                stale_form.assessment_hud_height,
+            ),
+            (Some(80), Some(96), Some(380.0), Some(124.0))
+        );
+        assert_eq!(stale_form.hud_stat_text_scale, 1.25);
     }
 
     #[test]
@@ -2303,6 +2530,167 @@ mod tests {
         assert!(inner.retained_assessment_snapshot.is_none());
         assert!(build_snapshot(&inner).shot_records.is_empty());
         assert!(build_assessment_snapshot(&inner).records.is_empty());
+    }
+
+    #[test]
+    fn runtime_module_flags_are_independent_while_collector_is_shared() {
+        let mut inner = test_inner();
+        let analysis = SharedInputAnalysis::new(&inner.settings);
+        inner.input_analysis = Some(analysis.clone());
+        inner.collector_control = Some(Arc::new(CollectorControl::new(
+            true,
+            false,
+            false,
+            analysis,
+            inner.gsi.clone(),
+        )));
+        set_runtime_module_listening(&mut inner, RuntimeModule::RecoilTrace, true);
+        set_runtime_module_listening(&mut inner, RuntimeModule::AirStrafeSync, true);
+        apply_analysis_module_listening(
+            inner.input_analysis.as_ref(),
+            RuntimeModule::RecoilTrace,
+            true,
+        );
+        apply_analysis_module_listening(
+            inner.input_analysis.as_ref(),
+            RuntimeModule::AirStrafeSync,
+            true,
+        );
+
+        set_runtime_module_listening(&mut inner, RuntimeModule::CounterStrafing, false);
+        assert!(!build_snapshot(&inner).listening);
+        assert!(build_recoil_snapshot(&inner).listening);
+        assert!(build_air_sync_snapshot(&inner).listening);
+        assert!(any_runtime_module_listening(&inner));
+        let control = inner.collector_control.as_ref().unwrap();
+        assert!(!control.counter_strafing_enabled.load(Ordering::Acquire));
+        assert!(control.recoil_enabled.load(Ordering::Acquire));
+        assert!(control.air_sync_enabled.load(Ordering::Acquire));
+
+        set_runtime_module_listening(&mut inner, RuntimeModule::RecoilTrace, false);
+        assert!(!build_recoil_snapshot(&inner).listening);
+        assert!(build_air_sync_snapshot(&inner).listening);
+    }
+
+    #[test]
+    fn capture_only_listener_is_not_reused_as_an_analysis_collector() {
+        let mut inner = RuntimeInner {
+            capturing_binding: Some(BindingRole::Fire),
+            ..Default::default()
+        };
+        assert!(!has_shared_analysis_collector(&inner));
+
+        let analysis = SharedInputAnalysis::new(&inner.settings);
+        inner.collector_control = Some(Arc::new(CollectorControl::new(
+            false,
+            true,
+            false,
+            analysis,
+            inner.gsi.clone(),
+        )));
+        assert!(has_shared_analysis_collector(&inner));
+    }
+
+    #[test]
+    fn disabled_filter_routes_recoil_and_air_input_to_independent_emissions() {
+        let mut inner = RuntimeInner::default();
+        inner.settings.gsi_enhancement_enabled = false;
+        let analysis = SharedInputAnalysis::new(&inner.settings);
+        inner.input_analysis = Some(analysis.clone());
+        inner.collector_control = Some(Arc::new(CollectorControl::new(
+            false,
+            false,
+            false,
+            analysis.clone(),
+            inner.gsi.clone(),
+        )));
+        let context = inner
+            .collector_control
+            .as_ref()
+            .unwrap()
+            .gsi
+            .input_analysis_context();
+        assert!(context.allowed);
+        assert!(context.recoil_allowed);
+        assert!(context.input_only);
+
+        set_runtime_module_listening(&mut inner, RuntimeModule::RecoilTrace, true);
+        apply_analysis_module_listening(
+            inner.input_analysis.as_ref(),
+            RuntimeModule::RecoilTrace,
+            true,
+        );
+        let recoil_events = [
+            RawInputEvent {
+                kind: RawInputKind::MouseButton {
+                    button: 0,
+                    is_down: true,
+                },
+                time_secs: 0.0,
+            },
+            RawInputEvent {
+                kind: RawInputKind::MouseMove { dx: 18, dy: 42 },
+                time_secs: 0.08,
+            },
+            RawInputEvent {
+                kind: RawInputKind::MouseButton {
+                    button: 0,
+                    is_down: false,
+                },
+                time_secs: 0.16,
+            },
+        ];
+        assert!(analysis.handle_recoil_events(&recoil_events, &context, 0));
+        analysis.tick_recoil(0.30, &context, 0);
+        let recoil_emissions = collect_analysis_emissions(&mut inner, true, false);
+        assert!(recoil_emissions.recoil_live.is_some());
+        assert!(recoil_emissions.recoil_record.is_some());
+        assert!(recoil_emissions.air_sync_live.is_none());
+        assert_eq!(build_recoil_snapshot(&inner).session_sample_count, 1);
+        assert!(build_air_sync_snapshot(&inner).recent_records.is_empty());
+
+        set_runtime_module_listening(&mut inner, RuntimeModule::RecoilTrace, false);
+        apply_analysis_module_listening(
+            inner.input_analysis.as_ref(),
+            RuntimeModule::RecoilTrace,
+            false,
+        );
+        set_runtime_module_listening(&mut inner, RuntimeModule::AirStrafeSync, true);
+        apply_analysis_module_listening(
+            inner.input_analysis.as_ref(),
+            RuntimeModule::AirStrafeSync,
+            true,
+        );
+        let mut air_events = vec![
+            RawInputEvent {
+                kind: RawInputKind::Key {
+                    vk: 0x41,
+                    is_down: true,
+                },
+                time_secs: 1.0,
+            },
+            RawInputEvent {
+                kind: RawInputKind::Key {
+                    vk: 0x20,
+                    is_down: true,
+                },
+                time_secs: 1.001,
+            },
+        ];
+        for index in 1..=96 {
+            air_events.push(RawInputEvent {
+                kind: RawInputKind::MouseMove { dx: -3, dy: 0 },
+                time_secs: 1.001 + index as f64 * 0.008,
+            });
+        }
+        assert!(analysis.handle_air_sync_events(&air_events, &context, 0));
+        analysis.tick_air_sync(1.9, &context, 0);
+        let air_emissions = collect_analysis_emissions(&mut inner, false, true);
+        assert!(air_emissions.recoil_live.is_none());
+        assert!(air_emissions.air_sync_live.is_some());
+        assert!(air_emissions.air_sync_record.is_some());
+        assert_eq!(build_recoil_snapshot(&inner).session_sample_count, 1);
+        assert_eq!(build_air_sync_snapshot(&inner).recent_records.len(), 1);
     }
 
     #[test]
@@ -2409,6 +2797,103 @@ mod tests {
             batched_ready[0].speed_ratio,
             incremental_ready[0].speed_ratio
         );
+    }
+
+    fn run_gamebar_snapshot_stop_under_load(air_only: bool) {
+        let mut inner = test_inner();
+        let analysis = SharedInputAnalysis::new(&inner.settings);
+        inner.input_analysis = Some(analysis.clone());
+        set_runtime_module_listening(&mut inner, RuntimeModule::AirStrafeSync, true);
+        apply_analysis_module_listening(
+            inner.input_analysis.as_ref(),
+            RuntimeModule::AirStrafeSync,
+            true,
+        );
+        if !air_only {
+            set_runtime_module_listening(&mut inner, RuntimeModule::RecoilTrace, true);
+            apply_analysis_module_listening(
+                inner.input_analysis.as_ref(),
+                RuntimeModule::RecoilTrace,
+                true,
+            );
+            set_runtime_module_listening(&mut inner, RuntimeModule::CounterStrafing, true);
+        }
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let producer = analysis.clone();
+        let stop_for_producer = stop.clone();
+        let producer_handle = thread::spawn(move || {
+            let context = crate::counter_strafing::input_analysis::InputAnalysisContext {
+                allowed: true,
+                recoil_allowed: true,
+                input_only: true,
+            };
+            let mut events = Vec::with_capacity(MAX_EVENT_BATCH);
+            while !stop_for_producer.load(Ordering::Relaxed) {
+                events.clear();
+                for index in 0..MAX_EVENT_BATCH {
+                    events.push(RawInputEvent {
+                        kind: RawInputKind::MouseMove { dx: -1, dy: 0 },
+                        time_secs: index as f64 * 0.001,
+                    });
+                }
+                producer.handle_air_sync_events(&events, &context, 0);
+                if !air_only {
+                    producer.handle_recoil_events(&events, &context, 0);
+                }
+            }
+        });
+
+        let snapshot_payload = copy_gamebar_runtime_payload(&inner);
+        let stop_for_snapshots = stop.clone();
+        let snapshot_handle = thread::spawn(move || {
+            while !stop_for_snapshots.load(Ordering::Relaxed) {
+                let _ = assemble_gamebar_ipc_snapshot(snapshot_payload.clone());
+            }
+        });
+
+        let started = Instant::now();
+        for _ in 0..24 {
+            let payload = copy_gamebar_runtime_payload(&inner);
+            let snapshot = assemble_gamebar_ipc_snapshot(payload);
+            assert!(snapshot.air_strafe_sync.is_some());
+        }
+
+        stop.store(true, Ordering::Relaxed);
+        producer_handle.join().unwrap();
+        snapshot_handle.join().unwrap();
+
+        let disable_started = Instant::now();
+        analysis
+            .try_set_air_sync_enabled(false, Duration::from_millis(400))
+            .unwrap();
+        if !air_only {
+            analysis
+                .try_set_recoil_enabled(false, Duration::from_millis(400))
+                .unwrap();
+        }
+        set_runtime_module_listening(&mut inner, RuntimeModule::AirStrafeSync, false);
+        if !air_only {
+            set_runtime_module_listening(&mut inner, RuntimeModule::RecoilTrace, false);
+        }
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(disable_started.elapsed() < Duration::from_millis(400));
+        assert!(!build_air_sync_snapshot(&inner).listening);
+        if !air_only {
+            assert!(!build_recoil_snapshot(&inner).listening);
+        }
+        let final_snapshot = assemble_gamebar_ipc_snapshot(copy_gamebar_runtime_payload(&inner));
+        assert!(!final_snapshot.air_strafe_sync.unwrap().listening);
+    }
+
+    #[test]
+    fn concurrent_gamebar_snapshots_do_not_block_air_sync_stop() {
+        run_gamebar_snapshot_stop_under_load(true);
+    }
+
+    #[test]
+    fn concurrent_gamebar_snapshots_do_not_block_parallel_module_stop() {
+        run_gamebar_snapshot_stop_under_load(false);
     }
 
     #[test]

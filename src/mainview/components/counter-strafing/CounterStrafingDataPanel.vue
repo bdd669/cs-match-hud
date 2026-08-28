@@ -71,14 +71,14 @@ function shootingStateLabel(record: ShootingErrorRecord): string {
 }
 
 const isRecording = computed(
-  () => props.assessmentSnapshot.listening || props.snapshot.listening,
+  () => props.assessmentSnapshot.listening
+    || props.snapshot.listening,
 );
 
 const assessmentCount = computed(() => props.assessmentSnapshot.records.length);
 const shotCount = computed(() => props.snapshot.shotRecords.length);
 const hasAssessmentData = computed(() => assessmentCount.value > 0);
 const hasShotData = computed(() => shotCount.value > 0);
-
 const gsiCoverage = computed(() => {
   const records = [
     ...props.snapshot.shotRecords,
@@ -244,7 +244,7 @@ const shootingKpis = computed(() => [
               {{
                 isRecording
                   ? l('数据实时更新', 'Stats update in real time')
-                  : l('在控制台开启记录后，此处将展示统计与趋势', 'Start recording in Console to see stats and trends.')
+                  : l('在工作台独立开启对应 HUD 后，此处将展示统计与趋势', 'Start the corresponding HUD in Workbench to see stats and trends.')
               }}
             </p>
           </div>
@@ -541,6 +541,7 @@ const shootingKpis = computed(() => [
         />
       </div>
     </section>
+
   </div>
 </template>
 
@@ -561,7 +562,7 @@ const shootingKpis = computed(() => [
   font-size: 1.75rem;
   font-weight: 700;
   line-height: 1;
-  letter-spacing: -0.02em;
+  letter-spacing: 0;
 }
 
 .cs-data-metric-strip__meta {

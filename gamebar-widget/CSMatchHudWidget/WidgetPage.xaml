@@ -4,208 +4,259 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Background="Transparent">
 
-    <Grid x:Name="RootGrid" Padding="8,6" SizeChanged="OnRootGridSizeChanged">
-        <Grid.RowDefinitions>
-            <RowDefinition x:Name="AssessmentRow" Height="*"/>
-            <RowDefinition x:Name="SplitterRow" Height="Auto"/>
-            <RowDefinition x:Name="ShootingRow" Height="*"/>
-        </Grid.RowDefinitions>
-
-        <Grid x:Name="AssessmentPanel" Grid.Row="0">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="*"/>
-            </Grid.RowDefinitions>
-
-            <Grid x:Name="AssessmentStatsRow" Grid.Row="0" Margin="1,0,1,2">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-
-                <StackPanel Orientation="Horizontal">
-                    <StackPanel x:Name="AssessmentAvgStatGroup" Orientation="Horizontal" Margin="0,0,10,0">
-                        <Grid Margin="0,0,4,0">
-                            <TextBlock x:Name="AssessmentAvgLabelShadow" Text="平均" Style="{StaticResource HudStatLabelShadowStyle}"/>
-                            <TextBlock x:Name="AssessmentAvgLabel" Text="平均" Style="{StaticResource HudStatLabelStyle}"/>
-                        </Grid>
-                        <Grid>
-                            <TextBlock x:Name="AvgDiffTextShadow" Text="—" Style="{StaticResource HudStatValueShadowStyle}"/>
-                            <TextBlock x:Name="AvgDiffText" Text="—" Style="{StaticResource HudStatValueStyle}"/>
-                        </Grid>
-                    </StackPanel>
-                    <StackPanel x:Name="AssessmentSuccessStatGroup" Orientation="Horizontal" Margin="0,0,10,0">
-                        <Grid Margin="0,0,4,0">
-                            <TextBlock x:Name="AssessmentSuccessLabelShadow" Text="优秀率" Style="{StaticResource HudStatLabelShadowStyle}"/>
-                            <TextBlock x:Name="AssessmentSuccessLabel" Text="优秀率" Style="{StaticResource HudStatLabelStyle}"/>
-                        </Grid>
-                        <Grid>
-                            <TextBlock x:Name="SuccessRateTextShadow" Text="—" Style="{StaticResource HudStatValueShadowStyle}"/>
-                            <TextBlock x:Name="SuccessRateText" Text="—" Style="{StaticResource HudStatValueStyle}"/>
-                        </Grid>
-                    </StackPanel>
-                    <StackPanel x:Name="AssessmentStdDevStatGroup" Orientation="Horizontal">
-                        <Grid Margin="0,0,4,0">
-                            <TextBlock x:Name="AssessmentStdDevLabelShadow" Text="标准差" Style="{StaticResource HudStatLabelShadowStyle}"/>
-                            <TextBlock x:Name="AssessmentStdDevLabel" Text="标准差" Style="{StaticResource HudStatLabelStyle}"/>
-                        </Grid>
-                        <Grid>
-                            <TextBlock x:Name="StdDevTextShadow" Text="—" Style="{StaticResource HudStatValueShadowStyle}"/>
-                            <TextBlock x:Name="StdDevText" Text="—" Style="{StaticResource HudStatValueStyle}"/>
-                        </Grid>
-                    </StackPanel>
-                </StackPanel>
-
-                <Grid x:Name="AssessmentTendencyGroup" Grid.Column="1" VerticalAlignment="Bottom">
-                    <TextBlock x:Name="TendencyTextShadow" Text="—" Style="{StaticResource HudStatValueShadowStyle}"/>
-                    <TextBlock
-                        x:Name="TendencyText"
-                        Text="—"
-                        Style="{StaticResource HudStatValueStyle}"/>
-                </Grid>
-            </Grid>
-
-            <Grid Grid.Row="1">
-                <Canvas
-                    x:Name="AssessmentChart"
-                    SizeChanged="OnChartSizeChanged"
-                    HorizontalAlignment="Stretch"
-                    VerticalAlignment="Stretch"/>
-
-                <StackPanel
-                    x:Name="ComboOverlay"
-                    HorizontalAlignment="Center"
-                    VerticalAlignment="Center"
-                    Visibility="Collapsed"
-                    Opacity="0"
-                    RenderTransformOrigin="0.5,0.5">
-                    <StackPanel.RenderTransform>
-                        <CompositeTransform x:Name="ComboTransform" ScaleX="1.35" ScaleY="1.35" TranslateY="4"/>
-                    </StackPanel.RenderTransform>
-
-                    <Grid HorizontalAlignment="Center">
-                        <TextBlock
-                            x:Name="ComboLabelGlow"
-                            Style="{StaticResource HudComboLabelGlowStyle}"/>
-                        <TextBlock
-                            x:Name="ComboLabelShadow"
-                            Style="{StaticResource HudComboLabelShadowStyle}"/>
-                        <TextBlock
-                            x:Name="ComboLabelText"
-                            Style="{StaticResource HudComboLabelStyle}"/>
-                    </Grid>
-
-                    <Grid HorizontalAlignment="Center" Margin="0,0,0,0">
-                        <TextBlock
-                            x:Name="ComboMetaShadow"
-                            Style="{StaticResource HudComboMetaShadowStyle}"/>
-                        <TextBlock
-                            x:Name="ComboMetaText"
-                            Style="{StaticResource HudComboMetaStyle}"/>
-                    </Grid>
-                </StackPanel>
-            </Grid>
-        </Grid>
-
-        <Border
-            x:Name="SplitterHandle"
-            Grid.Row="1"
-            VerticalAlignment="Center"
-            Background="Transparent"
-            Opacity="0.3"
-            ToolTipService.ToolTip="上下拖动调节图表高度"
-            PointerEntered="OnSplitterPointerEntered"
-            PointerExited="OnSplitterPointerExited"
-            PointerPressed="OnSplitterPointerPressed"
-            PointerMoved="OnSplitterPointerMoved"
-            PointerReleased="OnSplitterPointerReleased"
-            PointerCanceled="OnSplitterPointerReleased">
-            <Grid VerticalAlignment="Center">
+    <Grid x:Name="WidgetRoot" Background="#99000000" SizeChanged="OnWidgetRootSizeChanged">
+        <Viewbox Stretch="Uniform" StretchDirection="Both">
+            <Canvas x:Name="DesignCanvas" Width="360" Height="236" Background="Transparent">
                 <Border
-                    x:Name="SplitterLine"
-                    Height="2"
-                    Margin="8,0"
-                    VerticalAlignment="Center"
-                    Background="#66FFFFFF"
-                    CornerRadius="1"
-                    Opacity="0.35"/>
-                <StackPanel
-                    x:Name="SplitterGrip"
-                    HorizontalAlignment="Center"
-                    VerticalAlignment="Center"
-                    Orientation="Horizontal"
-                    Spacing="3"
-                    Opacity="0"
-                    IsHitTestVisible="False">
-                    <Border Width="14" Height="2" Background="#99FFFFFF" CornerRadius="1"/>
-                    <Border Width="14" Height="2" Background="#99FFFFFF" CornerRadius="1"/>
-                </StackPanel>
-            </Grid>
-        </Border>
+                    x:Name="CounterStrafingModule"
+                    Width="360"
+                    Height="108"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    CornerRadius="6">
+                    <Grid x:Name="CounterStrafingContent">
+                        <Grid.RowDefinitions>
+                            <RowDefinition x:Name="AssessmentRow" Height="*"/>
+                            <RowDefinition x:Name="ShootingRow" Height="*"/>
+                        </Grid.RowDefinitions>
 
-        <Grid x:Name="ShootingPanel" Grid.Row="2">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="*"/>
-            </Grid.RowDefinitions>
+                        <Grid x:Name="AssessmentPanel" Grid.Row="0" SizeChanged="OnPanelSizeChanged">
+                            <Grid x:Name="AssessmentContent" Margin="6,4,6,2">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <Grid x:Name="AssessmentStatsRow" Grid.Row="0" Margin="1,0,1,2">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Orientation="Horizontal">
+                                        <StackPanel x:Name="AssessmentAvgStatGroup" Orientation="Horizontal" Margin="0,0,10,0">
+                                            <Grid Margin="0,0,4,0">
+                                                <TextBlock x:Name="AssessmentAvgLabelShadow" Text="平均" Style="{StaticResource HudStatLabelShadowStyle}"/>
+                                                <TextBlock x:Name="AssessmentAvgLabel" Text="平均" Style="{StaticResource HudStatLabelStyle}"/>
+                                            </Grid>
+                                            <Grid>
+                                                <TextBlock x:Name="AvgDiffTextShadow" Text="—" Style="{StaticResource HudStatValueShadowStyle}"/>
+                                                <TextBlock x:Name="AvgDiffText" Text="—" Style="{StaticResource HudStatValueStyle}"/>
+                                            </Grid>
+                                        </StackPanel>
+                                        <StackPanel x:Name="AssessmentSuccessStatGroup" Orientation="Horizontal" Margin="0,0,10,0">
+                                            <Grid Margin="0,0,4,0">
+                                                <TextBlock x:Name="AssessmentSuccessLabelShadow" Text="优秀率" Style="{StaticResource HudStatLabelShadowStyle}"/>
+                                                <TextBlock x:Name="AssessmentSuccessLabel" Text="优秀率" Style="{StaticResource HudStatLabelStyle}"/>
+                                            </Grid>
+                                            <Grid>
+                                                <TextBlock x:Name="SuccessRateTextShadow" Text="—" Style="{StaticResource HudStatValueShadowStyle}"/>
+                                                <TextBlock x:Name="SuccessRateText" Text="—" Style="{StaticResource HudStatValueStyle}"/>
+                                            </Grid>
+                                        </StackPanel>
+                                        <StackPanel x:Name="AssessmentStdDevStatGroup" Orientation="Horizontal">
+                                            <Grid Margin="0,0,4,0">
+                                                <TextBlock x:Name="AssessmentStdDevLabelShadow" Text="标准差" Style="{StaticResource HudStatLabelShadowStyle}"/>
+                                                <TextBlock x:Name="AssessmentStdDevLabel" Text="标准差" Style="{StaticResource HudStatLabelStyle}"/>
+                                            </Grid>
+                                            <Grid>
+                                                <TextBlock x:Name="StdDevTextShadow" Text="—" Style="{StaticResource HudStatValueShadowStyle}"/>
+                                                <TextBlock x:Name="StdDevText" Text="—" Style="{StaticResource HudStatValueStyle}"/>
+                                            </Grid>
+                                        </StackPanel>
+                                    </StackPanel>
+                                    <Grid x:Name="AssessmentTendencyGroup" Grid.Column="1" VerticalAlignment="Bottom">
+                                        <TextBlock x:Name="TendencyTextShadow" Text="—" Style="{StaticResource HudStatValueShadowStyle}"/>
+                                        <TextBlock x:Name="TendencyText" Text="—" Style="{StaticResource HudStatValueStyle}"/>
+                                    </Grid>
+                                </Grid>
+                                <Grid Grid.Row="1">
+                                    <Canvas x:Name="AssessmentChart" SizeChanged="OnChartSizeChanged"/>
+                                    <StackPanel
+                                        x:Name="ComboOverlay"
+                                        HorizontalAlignment="Center"
+                                        VerticalAlignment="Center"
+                                        Visibility="Collapsed"
+                                        Opacity="0"
+                                        RenderTransformOrigin="0.5,0.5">
+                                        <StackPanel.RenderTransform>
+                                            <CompositeTransform x:Name="ComboTransform" ScaleX="1.35" ScaleY="1.35" TranslateY="4"/>
+                                        </StackPanel.RenderTransform>
+                                        <Grid HorizontalAlignment="Center">
+                                            <TextBlock x:Name="ComboLabelGlow" Style="{StaticResource HudComboLabelGlowStyle}"/>
+                                            <TextBlock x:Name="ComboLabelShadow" Style="{StaticResource HudComboLabelShadowStyle}"/>
+                                            <TextBlock x:Name="ComboLabelText" Style="{StaticResource HudComboLabelStyle}"/>
+                                        </Grid>
+                                        <Grid HorizontalAlignment="Center">
+                                            <TextBlock x:Name="ComboMetaShadow" Style="{StaticResource HudComboMetaShadowStyle}"/>
+                                            <TextBlock x:Name="ComboMetaText" Style="{StaticResource HudComboMetaStyle}"/>
+                                        </Grid>
+                                    </StackPanel>
+                                </Grid>
+                            </Grid>
+                        </Grid>
 
-            <StackPanel x:Name="ShootingStatsRow" Grid.Row="0" Orientation="Horizontal" Margin="1,0,1,2">
-                <StackPanel x:Name="ShootingErrorStatGroup" Orientation="Horizontal" Margin="0,0,12,0">
-                    <Grid Margin="0,0,4,0">
-                        <TextBlock x:Name="ShootingErrorLabelShadow" Text="误差" Style="{StaticResource HudStatLabelShadowStyle}"/>
-                        <TextBlock x:Name="ShootingErrorLabel" Text="误差" Style="{StaticResource HudStatLabelStyle}"/>
+                        <Grid x:Name="ShootingPanel" Grid.Row="1" SizeChanged="OnPanelSizeChanged">
+                            <Grid x:Name="ShootingContent" Margin="6,2,6,4">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <StackPanel x:Name="ShootingStatsRow" Grid.Row="0" Orientation="Horizontal" Margin="1,0,1,2">
+                                    <StackPanel x:Name="ShootingErrorStatGroup" Orientation="Horizontal" Margin="0,0,12,0">
+                                        <Grid Margin="0,0,4,0">
+                                            <TextBlock x:Name="ShootingErrorLabelShadow" Text="误差" Style="{StaticResource HudStatLabelShadowStyle}"/>
+                                            <TextBlock x:Name="ShootingErrorLabel" Text="误差" Style="{StaticResource HudStatLabelStyle}"/>
+                                        </Grid>
+                                        <Grid>
+                                            <TextBlock x:Name="AvgErrorTextShadow" Text="—" Style="{StaticResource HudStatValueShadowStyle}"/>
+                                            <TextBlock x:Name="AvgErrorText" Text="—" Style="{StaticResource HudStatValueStyle}"/>
+                                        </Grid>
+                                    </StackPanel>
+                                    <StackPanel x:Name="ShootingStableStatGroup" Orientation="Horizontal">
+                                        <Grid Margin="0,0,4,0">
+                                            <TextBlock x:Name="ShootingStableLabelShadow" Text="稳定" Style="{StaticResource HudStatLabelShadowStyle}"/>
+                                            <TextBlock x:Name="ShootingStableLabel" Text="稳定" Style="{StaticResource HudStatLabelStyle}"/>
+                                        </Grid>
+                                        <Grid>
+                                            <TextBlock x:Name="StableRateTextShadow" Text="—" Style="{StaticResource HudStatValueShadowStyle}"/>
+                                            <TextBlock x:Name="StableRateText" Text="—" Style="{StaticResource HudStatValueStyle}"/>
+                                        </Grid>
+                                    </StackPanel>
+                                </StackPanel>
+                                <Canvas x:Name="ShootingChart" Grid.Row="1" SizeChanged="OnChartSizeChanged"/>
+                            </Grid>
+                        </Grid>
                     </Grid>
-                    <Grid>
-                        <TextBlock x:Name="AvgErrorTextShadow" Text="—" Style="{StaticResource HudStatValueShadowStyle}"/>
-                        <TextBlock x:Name="AvgErrorText" Text="—" Style="{StaticResource HudStatValueStyle}"/>
-                    </Grid>
-                </StackPanel>
-                <StackPanel x:Name="ShootingStableStatGroup" Orientation="Horizontal">
-                    <Grid Margin="0,0,4,0">
-                        <TextBlock x:Name="ShootingStableLabelShadow" Text="稳定" Style="{StaticResource HudStatLabelShadowStyle}"/>
-                        <TextBlock x:Name="ShootingStableLabel" Text="稳定" Style="{StaticResource HudStatLabelStyle}"/>
-                    </Grid>
-                    <Grid>
-                        <TextBlock x:Name="StableRateTextShadow" Text="—" Style="{StaticResource HudStatValueShadowStyle}"/>
-                        <TextBlock x:Name="StableRateText" Text="—" Style="{StaticResource HudStatValueStyle}"/>
-                    </Grid>
-                </StackPanel>
-            </StackPanel>
+                </Border>
 
-            <Canvas
-                x:Name="ShootingChart"
-                Grid.Row="1"
-                SizeChanged="OnChartSizeChanged"
-                HorizontalAlignment="Stretch"
-                VerticalAlignment="Stretch"/>
-        </Grid>
+                <Border
+                    x:Name="RecoilModule"
+                    Width="360"
+                    Height="64"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    CornerRadius="6">
+                    <Grid x:Name="RecoilContent" Margin="6,4">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <Grid x:Name="RecoilHeader" Margin="0,0,0,2">
+                            <TextBlock x:Name="RecoilMetaText" Text="等待开火" HorizontalAlignment="Center" Style="{StaticResource HudStatValueStyle}"/>
+                        </Grid>
+                        <Canvas x:Name="RecoilChart" Grid.Row="1" SizeChanged="OnRecoilChartSizeChanged"/>
+                    </Grid>
+                </Border>
 
-        <Border
-            x:Name="StatusOverlay"
-            Grid.RowSpan="3"
-            Background="#99000000"
-            Visibility="Visible">
-            <StackPanel
-                HorizontalAlignment="Center"
-                VerticalAlignment="Center">
-                <TextBlock
-                    x:Name="StatusText"
-                    Text="数据准备中…"
-                    FontSize="13"
-                    FontWeight="SemiBold"
-                    Foreground="#F8FAFC"
-                    FontFamily="Segoe UI"
-                    HorizontalAlignment="Center"
-                    TextAlignment="Center"/>
-                <TextBlock
-                    x:Name="StatusHintText"
-                    Text="请打开 CS 对局 HUD开始记录"
-                    FontSize="10"
-                    Foreground="#B3FFFFFF"
-                    FontFamily="Segoe UI"
-                    HorizontalAlignment="Center"
-                    TextAlignment="Center"
-                    Margin="0,4,0,0"/>
+                <Border
+                    x:Name="AirSyncModule"
+                    Width="360"
+                    Height="64"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    CornerRadius="6">
+                    <Grid x:Name="AirSyncContent" Margin="6,4">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="8"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <Grid VerticalAlignment="Center">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Border x:Name="AirKeyA" MinWidth="34" Height="26" Padding="7,0" HorizontalAlignment="Left" CornerRadius="7" Background="Transparent">
+                                <Grid VerticalAlignment="Center">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Path
+                                        x:Name="AirKeyAChevron"
+                                        Grid.Column="0"
+                                        Width="8"
+                                        Height="13"
+                                        Margin="0,0,5,0"
+                                        Data="M6.2,2.2 L1.8,6.5 L6.2,10.8"
+                                        Stretch="None"
+                                        Stroke="#A8F8FAFC"
+                                        StrokeThickness="1.5"
+                                        StrokeStartLineCap="Round"
+                                        StrokeEndLineCap="Round"
+                                        StrokeLineJoin="Round"
+                                        Opacity="0.28"
+                                        VerticalAlignment="Center"/>
+                                    <Grid Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock x:Name="AirKeyATextShadow" Text="A" FontSize="13" FontWeight="SemiBold" Foreground="#BF000000" VerticalAlignment="Center" LineHeight="13" LineStackingStrategy="BlockLineHeight" RenderTransformOrigin="0.5,0.5">
+                                            <TextBlock.RenderTransform>
+                                                <TranslateTransform Y="1"/>
+                                            </TextBlock.RenderTransform>
+                                        </TextBlock>
+                                        <TextBlock x:Name="AirKeyAText" Text="A" FontSize="13" FontWeight="SemiBold" Foreground="#C9F8FAFC" VerticalAlignment="Center" LineHeight="13" LineStackingStrategy="BlockLineHeight" Margin="0,1,0,0" CharacterSpacing="20"/>
+                                    </Grid>
+                                </Grid>
+                            </Border>
+                            <StackPanel Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <TextBlock x:Name="AirSyncRateText" Text="—" HorizontalAlignment="Center" Style="{StaticResource HudStatValueStyle}" FontSize="22" Foreground="#FF5EEAD4"/>
+                                <TextBlock x:Name="AirAccelText" Text="" HorizontalAlignment="Center" Style="{StaticResource HudStatValueStyle}" FontSize="12" Foreground="#FFFDE68A" Visibility="Collapsed" RenderTransformOrigin="0.5,0.5">
+                                    <TextBlock.RenderTransform>
+                                        <ScaleTransform x:Name="AirAccelScale" ScaleX="1" ScaleY="1"/>
+                                    </TextBlock.RenderTransform>
+                                </TextBlock>
+                            </StackPanel>
+                            <Border x:Name="AirKeyD" Grid.Column="2" MinWidth="34" Height="26" Padding="7,0" HorizontalAlignment="Right" CornerRadius="7" Background="Transparent">
+                                <Grid VerticalAlignment="Center">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid Grid.Column="0" VerticalAlignment="Center">
+                                        <TextBlock x:Name="AirKeyDTextShadow" Text="D" FontSize="13" FontWeight="SemiBold" Foreground="#BF000000" VerticalAlignment="Center" LineHeight="13" LineStackingStrategy="BlockLineHeight" RenderTransformOrigin="0.5,0.5">
+                                            <TextBlock.RenderTransform>
+                                                <TranslateTransform Y="1"/>
+                                            </TextBlock.RenderTransform>
+                                        </TextBlock>
+                                        <TextBlock x:Name="AirKeyDText" Text="D" FontSize="13" FontWeight="SemiBold" Foreground="#C9F8FAFC" VerticalAlignment="Center" LineHeight="13" LineStackingStrategy="BlockLineHeight" Margin="0,1,0,0" CharacterSpacing="20"/>
+                                    </Grid>
+                                    <Path
+                                        x:Name="AirKeyDChevron"
+                                        Grid.Column="1"
+                                        Width="8"
+                                        Height="13"
+                                        Margin="5,0,0,0"
+                                        Data="M1.8,2.2 L6.2,6.5 L1.8,10.8"
+                                        Stretch="None"
+                                        Stroke="#A8F8FAFC"
+                                        StrokeThickness="1.5"
+                                        StrokeStartLineCap="Round"
+                                        StrokeEndLineCap="Round"
+                                        StrokeLineJoin="Round"
+                                        Opacity="0.28"
+                                        VerticalAlignment="Center"/>
+                                </Grid>
+                            </Border>
+                        </Grid>
+                        <Grid Grid.Row="1" Height="6" VerticalAlignment="Center">
+                            <Border CornerRadius="3" Background="#22FFFFFF"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition x:Name="AirBarFillCol" Width="0*"/>
+                                    <ColumnDefinition x:Name="AirBarRestCol" Width="1*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border x:Name="AirBarFill" Grid.Column="0" CornerRadius="3" Background="#FF34D399"/>
+                            </Grid>
+                        </Grid>
+                        <TextBlock x:Name="AirMetaText" Grid.Row="2" Text="推算有效 —  ·  会话协调 —" HorizontalAlignment="Center" Style="{StaticResource HudStatLabelStyle}" FontSize="10" Foreground="#7AF8FAFC"/>
+                    </Grid>
+                </Border>
+            </Canvas>
+        </Viewbox>
+
+        <Border x:Name="StatusOverlay" Background="Transparent" Visibility="Visible">
+            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                <TextBlock x:Name="StatusText" Text="请运行 CS 对局 HUD 并开始记录" FontSize="13" FontWeight="SemiBold" Foreground="#F8FAFC" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"/>
+                <TextBlock x:Name="StatusHintText" Visibility="Collapsed" Text="请运行 CS 对局 HUD 并开始记录" FontSize="10" Foreground="#B3FFFFFF" HorizontalAlignment="Center" TextAlignment="Center" Margin="0,4,0,0" TextWrapping="Wrap"/>
             </StackPanel>
         </Border>
     </Grid>

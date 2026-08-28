@@ -17,6 +17,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   open: [id: HudModuleId];
   openDisplaySettings: [];
+  openLayoutSettings: [];
 }>();
 
 const { t } = useI18n();
@@ -99,6 +100,7 @@ async function confirmClear() {
         :busy-batch="busyBatch"
         @batch-start="handleBatchStart"
         @batch-stop="handleBatchStop"
+        @open-hud-layout="emit('openLayoutSettings')"
       />
 
       <!-- 主内容区：小巧精致的 Flex 换行卡片流 -->

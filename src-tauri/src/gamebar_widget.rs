@@ -18,8 +18,9 @@ const LUNARIS_USERNAME: &str = "qianjiachun";
 const LUNARIS_WIDGET_PROJECT: &str = "cs-match-hud-widget";
 const GITHUB_RELEASES_URL: &str =
     "https://api.github.com/repos/qianjiachun/cs-match-hud/releases/latest";
-const LUNARIS_WIDGET_STABLE_URL: &str =
-    "https://cdn.lunaris.win/qianjiachun/cs-match-hud-widget/CSMatchHudGameBarWidget.zip?download";
+const LUNARIS_WIDGET_LATEST_JSON_URL: &str =
+    "https://cdn.lunaris.win/qianjiachun/cs-match-hud-widget/latest.json?download";
+const UPDATE_CHECK_TIMEOUT_SECS: u64 = 8;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -150,6 +151,14 @@ struct WidgetReleaseInfo {
     sha256: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CdnWidgetManifest {
+    version: Option<String>,
+    file_name: Option<String>,
+    sha256: Option<String>,
+}
+
 fn parse_version_parts(version: &str) -> Vec<u32> {
     version
         .trim()
@@ -203,6 +212,14 @@ fn http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent("cs-match-hud")
         .timeout(std::time::Duration::from_secs(300))
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+fn widget_probe_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .user_agent("cs-match-hud")
+        .timeout(std::time::Duration::from_secs(UPDATE_CHECK_TIMEOUT_SECS))
         .build()
         .map_err(|e| e.to_string())
 }
@@ -630,36 +647,6 @@ fn parse_widget_version_from_zip_name(zip_file_name: &str) -> Option<String> {
     Some(version.to_string())
 }
 
-fn find_widget_zip_name(value: &str) -> Option<String> {
-    let start = value.find(WIDGET_ZIP_PREFIX)?;
-    let remainder = &value[start..];
-    let end = remainder.find(".zip")? + ".zip".len();
-    let candidate = &remainder[..end];
-    parse_widget_version_from_zip_name(candidate)?;
-    Some(candidate.to_string())
-}
-
-fn parse_widget_version_from_cdn_hint(message: &str) -> Option<String> {
-    let lower = message.to_ascii_lowercase();
-    let marker = "not found in version";
-    let start = lower.find(marker)? + marker.len();
-    let candidate = message[start..]
-        .trim_start()
-        .trim_start_matches(['v', 'V'])
-        .chars()
-        .take_while(|c| c.is_ascii_digit() || *c == '.')
-        .collect::<String>();
-    let parts = candidate.split('.').collect::<Vec<_>>();
-    if !(2..=4).contains(&parts.len())
-        || parts
-            .iter()
-            .any(|part| part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()))
-    {
-        return None;
-    }
-    Some(candidate)
-}
-
 fn normalize_sha256(value: &str) -> Option<String> {
     let normalized = value.trim().to_ascii_lowercase();
     if normalized.len() == 64 && normalized.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -724,69 +711,82 @@ async fn fetch_cdn_widget_release_info(
     client: &reqwest::Client,
 ) -> Result<WidgetReleaseInfo, String> {
     let response = client
-        .get(LUNARIS_WIDGET_STABLE_URL)
+        .get(LUNARIS_WIDGET_LATEST_JSON_URL)
         .send()
         .await
-        .map_err(|e| format!("备用 CDN 版本探测失败: {e}"))?;
-    let status = response.status();
-    let response_url = response.url().as_str().to_string();
-    let content_disposition = response
-        .headers()
-        .get(reqwest::header::CONTENT_DISPOSITION)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .to_string();
-    let sha256 = response
-        .headers()
-        .get("x-checksum-sha256")
-        .and_then(|value| value.to_str().ok())
-        .and_then(normalize_sha256);
+        .map_err(|e| format!("读取 Widget 更新通道失败: {e}"))?;
 
-    if let Some(zip_file_name) =
-        find_widget_zip_name(&content_disposition).or_else(|| find_widget_zip_name(&response_url))
-    {
-        let version = parse_widget_version_from_zip_name(&zip_file_name)
-            .ok_or_else(|| "备用 CDN 返回了无法识别的 Widget 文件名".to_string())?;
-        return Ok(WidgetReleaseInfo {
-            version,
-            zip_file_name,
-            github_download_url: None,
-            sha256,
-        });
+    if !response.status().is_success() {
+        return Err(format!(
+            "读取 Widget 更新通道失败: HTTP {}",
+            response.status()
+        ));
     }
 
-    if status.is_success() {
-        return Err("备用 CDN 可访问，但响应中没有版本信息".to_string());
-    }
-
-    let message = response
-        .text()
+    let manifest = response
+        .json::<CdnWidgetManifest>()
         .await
-        .map_err(|e| format!("读取备用 CDN 版本提示失败: {e}"))?;
-    let version = parse_widget_version_from_cdn_hint(&message)
-        .ok_or_else(|| format!("备用 CDN 未返回可识别的版本提示: HTTP {status}"))?;
+        .map_err(|e| format!("解析 Widget 更新通道失败: {e}"))?;
+    let version = manifest
+        .version
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "Widget 更新清单缺少版本号".to_string())?
+        .trim_start_matches(['v', 'V'])
+        .to_string();
+    let zip_file_name = manifest
+        .file_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| build_widget_zip_name(&version));
     Ok(WidgetReleaseInfo {
-        zip_file_name: build_widget_zip_name(&version),
-        version,
+        zip_file_name,
         github_download_url: None,
-        sha256,
+        sha256: manifest.sha256.as_deref().and_then(normalize_sha256),
+        version,
     })
 }
 
-async fn fetch_widget_release_info(client: &reqwest::Client) -> Result<WidgetReleaseInfo, String> {
-    match fetch_github_widget_release_info(client).await {
-        Ok(mut release) => {
-            if let Ok(cdn_release) = fetch_cdn_widget_release_info(client).await {
-                if cdn_release.version == release.version {
-                    release.sha256 = cdn_release.sha256;
-                }
+fn pick_better_widget_release(
+    github: Option<WidgetReleaseInfo>,
+    cdn: Option<WidgetReleaseInfo>,
+) -> Result<WidgetReleaseInfo, String> {
+    match (github, cdn) {
+        (Some(mut github_release), Some(cdn_release)) => {
+            if is_newer_version(&cdn_release.version, &github_release.version) {
+                return Ok(cdn_release);
             }
-            Ok(release)
+            if github_release.sha256.is_none() {
+                github_release.sha256 = cdn_release.sha256;
+            }
+            if github_release.zip_file_name.is_empty() {
+                github_release.zip_file_name = cdn_release.zip_file_name;
+            }
+            Ok(github_release)
         }
-        Err(github_error) => fetch_cdn_widget_release_info(client)
-            .await
-            .map_err(|cdn_error| format!("{github_error}；{cdn_error}")),
+        (Some(github_release), None) => Ok(github_release),
+        (None, Some(cdn_release)) => Ok(cdn_release),
+        (None, None) => Err("获取 Widget 版本信息失败：GitHub 与更新通道均不可用".to_string()),
     }
+}
+
+async fn fetch_widget_release_info(_client: &reqwest::Client) -> Result<WidgetReleaseInfo, String> {
+    let client = widget_probe_client()?;
+    let (github, cdn) = tokio::join!(
+        fetch_github_widget_release_info(&client),
+        fetch_cdn_widget_release_info(&client),
+    );
+    if github.is_err() && cdn.is_err() {
+        return Err(format!(
+            "{}；{}",
+            github.as_ref().err().unwrap(),
+            cdn.as_ref().err().unwrap()
+        ));
+    }
+    pick_better_widget_release(github.ok(), cdn.ok())
 }
 
 #[tauri::command]
@@ -2337,9 +2337,9 @@ mod tests {
     use super::{
         build_bootstrap_failure_message, build_widget_zip_cdn_url, describe_process_exit_code,
         display_widget_version, is_newer_version, merge_install_log_excerpts, parse_json_allow_bom,
-        parse_loopback_probe_output, parse_version_parts, parse_widget_version_from_cdn_hint,
-        parse_widget_version_from_zip_name, resolve_runtime_state, EndUserInstallArtifacts,
-        InstallIssueJson,
+        parse_loopback_probe_output, parse_version_parts, parse_widget_version_from_zip_name,
+        pick_better_widget_release, resolve_runtime_state, CdnWidgetManifest,
+        EndUserInstallArtifacts, InstallIssueJson, WidgetReleaseInfo,
     };
 
     #[test]
@@ -2352,22 +2352,40 @@ mod tests {
     }
 
     #[test]
-    fn parse_widget_version_from_cdn_hint_matches_website_fallback() {
+    fn parses_widget_cdn_manifest() {
+        let manifest: CdnWidgetManifest = serde_json::from_str(
+            r#"{
+                "schemaVersion": 1,
+                "version": "1.0.2",
+                "fileName": "CSMatchHudGameBarWidget-1.0.2.zip",
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "publishedAt": "2026-08-19T02:00:00.000Z"
+            }"#,
+        )
+        .expect("parse widget manifest");
+        assert_eq!(manifest.version.as_deref(), Some("1.0.2"));
         assert_eq!(
-            parse_widget_version_from_cdn_hint(
-                "The requested file was not found in version v1.3.1"
-            )
-            .as_deref(),
-            Some("1.3.1")
+            manifest.file_name.as_deref(),
+            Some("CSMatchHudGameBarWidget-1.0.2.zip")
         );
-        assert_eq!(
-            parse_widget_version_from_cdn_hint("not found in version 2.0"),
-            Some("2.0".to_string())
-        );
-        assert_eq!(
-            parse_widget_version_from_cdn_hint("HTTP 404 Not Found"),
-            None
-        );
+    }
+
+    #[test]
+    fn pick_better_widget_prefers_newer_cdn() {
+        let github = WidgetReleaseInfo {
+            version: "1.0.1".into(),
+            zip_file_name: "CSMatchHudGameBarWidget-1.0.1.zip".into(),
+            github_download_url: Some("https://github.example/widget.zip".into()),
+            sha256: None,
+        };
+        let cdn = WidgetReleaseInfo {
+            version: "1.0.2".into(),
+            zip_file_name: "CSMatchHudGameBarWidget-1.0.2.zip".into(),
+            github_download_url: None,
+            sha256: Some("aa".repeat(32)),
+        };
+        let picked = pick_better_widget_release(Some(github), Some(cdn)).expect("pick");
+        assert_eq!(picked.version, "1.0.2");
     }
 
     #[test]

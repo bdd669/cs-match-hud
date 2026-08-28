@@ -53,14 +53,16 @@
             <uap3:Properties>
               <GameBarWidget Type="Standard">
                 <AllowedContext>Game</AllowedContext>
+                <PinningSupported>true</PinningSupported>
                 <Window>
+                  <AllowForegroundTransparency>true</AllowForegroundTransparency>
                   <Size>
                     <Height>236</Height>
                     <Width>360</Width>
                     <MinHeight>112</MinHeight>
                     <MinWidth>220</MinWidth>
-                    <MaxHeight>480</MaxHeight>
-                    <MaxWidth>960</MaxWidth>
+                    <MaxHeight>2160</MaxHeight>
+                    <MaxWidth>5120</MaxWidth>
                   </Size>
                   <ResizeSupported>
                     <Horizontal>true</Horizontal>

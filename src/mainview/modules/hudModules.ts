@@ -1,5 +1,5 @@
 import { computed, defineAsyncComponent, type Component, type ComputedRef, type Ref } from 'vue';
-import { Gauge } from 'lucide-vue-next';
+import { ChartSpline, Gauge, MoveHorizontal } from 'lucide-vue-next';
 import {
   counterStrafingListening,
   counterStrafingSessionBusy,
@@ -9,16 +9,22 @@ import {
   toggleCounterStrafingListening,
 } from '../composables/useCounterStrafingSession';
 import { useHudEnvironmentState, type HudHost } from '../composables/useHudEnvironmentState';
-import { hideCounterStrafingDesktopOverlays } from '@core/counter-strafing/native';
+import {
+  hideCounterStrafingDesktopOverlays,
+  hideAirStrafeSyncHud,
+  hideRecoilTraceHud,
+} from '@core/counter-strafing/native';
 import {
   clearCounterStrafingRuntimeData,
-  counterStrafingHasData,
   counterStrafingHasPreviewData,
   counterStrafingRuntimeAssessmentSnapshot,
   counterStrafingRuntimeSettings,
   counterStrafingRuntimeSnapshot,
   useCounterStrafingRuntimeState,
 } from '../composables/useCounterStrafingRuntimeState';
+import { airStrafeSyncSession } from '../composables/useAirStrafeSyncSession';
+import { recoilTraceSession } from '../composables/useRecoilTraceSession';
+import { airSessionCoordinationRate } from '@core/counter-strafing/types';
 
 export type HudModuleId = string;
 export type HudModuleStatus =
@@ -81,6 +87,7 @@ export interface HudModuleDefinition {
   readonly categoryKey: string;
   readonly descriptionKey: string;
   readonly icon: Component;
+  readonly iconClass: string;
   readonly preview?: Component;
   readonly previewAdapter?: HudModulePreviewAdapter;
   readonly data?: HudModuleDataCapability;
@@ -181,7 +188,13 @@ const counterStrafingController: HudModuleController = {
 };
 
 const counterStrafingData: HudModuleDataCapability = {
-  hasData: counterStrafingHasData,
+  hasData: computed(() => {
+    const ignored = counterStrafingRuntimeSnapshot.value.gsiStatus.ignored;
+    return counterStrafingRuntimeAssessmentSnapshot.value.records.length > 0
+      || counterStrafingRuntimeSnapshot.value.shotRecords.length > 0
+      || ignored.nonFirearm + ignored.invalidContext + ignored.notForeground
+        + ignored.deadOrSpectating + ignored.emptyMagazine > 0;
+  }),
   busy: runtimeState.clearBusy,
   metrics: computed(() => {
     const ignored = counterStrafingRuntimeSnapshot.value.gsiStatus.ignored;
@@ -240,19 +253,165 @@ const counterStrafingPreviewAdapter: HudModulePreviewAdapter = {
     hasData: counterStrafingHasPreviewData.value,
   })),
   props: computed(() => ({
+    showAssessment: environment.hudHost.value === 'gameBarWidget'
+      ? counterStrafingRuntimeSettings.value.gameBarWidget.showAssessmentChart
+      : counterStrafingRuntimeSettings.value.assessmentHudVisible,
+    showShooting: environment.hudHost.value === 'gameBarWidget'
+      ? counterStrafingRuntimeSettings.value.gameBarWidget.showShootingChart
+      : counterStrafingRuntimeSettings.value.hudVisible,
+    assessmentOnTop: environment.hudHost.value === 'gameBarWidget'
+      ? counterStrafingRuntimeSettings.value.gameBarWidget.assessmentOnTop
+      : true,
     mode: counterStrafingPreviewAdapter.mode.value,
     snapshot: counterStrafingRuntimeSnapshot.value,
     assessmentSnapshot: counterStrafingRuntimeAssessmentSnapshot.value,
-    showAssessment: environment.hudHost.value === 'gameBarWidget'
-      ? counterStrafingRuntimeSettings.value.gamebarShowAssessmentChart
-      : counterStrafingRuntimeSettings.value.assessmentHudVisible,
-    showShooting: environment.hudHost.value === 'gameBarWidget'
-      ? counterStrafingRuntimeSettings.value.gamebarShowShootingChart
-      : counterStrafingRuntimeSettings.value.hudVisible,
-    assessmentOnTop: environment.hudHost.value === 'gameBarWidget'
-      ? counterStrafingRuntimeSettings.value.gamebarAssessmentOnTop
-      : true,
   })),
+};
+
+const recoilTraceHasPreviewData = computed(() => {
+  const recoil = recoilTraceSession.snapshot.value;
+  return Boolean(recoil?.active || recoil?.liveTrace || recoil?.lastTrace || recoil?.sessionSampleCount);
+});
+
+const recoilTracePreviewAdapter: HudModulePreviewAdapter = {
+  mode: computed(() => resolveHudModulePreviewMode({
+    listening: recoilTraceSession.listening.value,
+    busy: recoilTraceSession.busy.value,
+    operation: recoilTraceSession.operation.value,
+    hasData: recoilTraceHasPreviewData.value,
+  })),
+  props: computed(() => ({
+    mode: recoilTracePreviewAdapter.mode.value,
+    snapshot: recoilTraceSession.snapshot.value,
+    enabled: recoilTraceSession.listening.value,
+  })),
+};
+
+const airStrafeSyncHasPreviewData = computed(() => {
+  const airSync = airStrafeSyncSession.snapshot.value;
+  return Boolean(airSync?.active || airSync?.lastRecord || airSync?.recentRecords.length);
+});
+
+const airStrafeSyncPreviewAdapter: HudModulePreviewAdapter = {
+  mode: computed(() => resolveHudModulePreviewMode({
+    listening: airStrafeSyncSession.listening.value,
+    busy: airStrafeSyncSession.busy.value,
+    operation: airStrafeSyncSession.operation.value,
+    hasData: airStrafeSyncHasPreviewData.value,
+  })),
+  props: computed(() => ({
+    mode: airStrafeSyncPreviewAdapter.mode.value,
+    snapshot: airStrafeSyncSession.snapshot.value,
+    enabled: airStrafeSyncSession.listening.value,
+  })),
+};
+
+type IndependentAnalysisSession = typeof recoilTraceSession | typeof airStrafeSyncSession;
+
+function createInputAnalysisController(
+  session: IndependentAnalysisSession,
+  hideOverlay: () => Promise<void>,
+): HudModuleController {
+  return {
+    status: computed(() => resolveHudModuleStatus({
+      listening: session.listening.value,
+      busy: session.busy.value,
+      operation: session.operation.value,
+      error: session.error.value,
+      hasDisplayMode: Boolean(environment.gameDisplayMode.value),
+    })),
+    listening: session.listening,
+    busy: session.busy,
+    error: session.error,
+    async refresh() {
+      try {
+        await session.refresh();
+      } catch (error) {
+        session.error.value = error instanceof Error ? error.message : String(error);
+      }
+    },
+    async start() {
+      if (!environment.gameDisplayMode.value) {
+        environment.requestDisplayModeDialog();
+        return { ok: false, reason: 'display-mode-required', error: 'DISPLAY_MODE_REQUIRED' };
+      }
+      try {
+        await session.start(environment.hudHost.value === 'desktopOverlay');
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    },
+    async stop() {
+      if (!session.listening.value && !session.busy.value) return { ok: true };
+      try {
+        await session.stop();
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    },
+    async hideDesktopOverlays() {
+      try {
+        await hideOverlay();
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    },
+  };
+}
+
+const recoilTraceController = createInputAnalysisController(recoilTraceSession, hideRecoilTraceHud);
+const airStrafeSyncController = createInputAnalysisController(airStrafeSyncSession, hideAirStrafeSyncHud);
+
+const recoilTraceData: HudModuleDataCapability = {
+  hasData: computed(() => recoilTraceSession.snapshot.value.sessionSampleCount > 0),
+  busy: recoilTraceSession.clearBusy,
+  metrics: computed(() => {
+    const recoil = recoilTraceSession.snapshot.value;
+    return [
+      { id: 'samples', labelKey: 'home.metricSamples', value: String(recoil?.sessionSampleCount ?? 0) },
+      { id: 'spread', labelKey: 'home.metricHorizontalSpread', value: String(Math.round(recoil?.horizontalDispersion ?? 0)), suffix: ' raw' },
+      { id: 'repeatability', labelKey: 'home.metricRepeatability', value: String(Math.round((recoil?.repeatability ?? 0) * 100)), suffix: '%' },
+    ];
+  }),
+  async clear() {
+    try {
+      await recoilTraceSession.clear();
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  },
+};
+
+const airStrafeSyncData: HudModuleDataCapability = {
+  hasData: computed(() => airStrafeSyncSession.snapshot.value.recentRecords.length > 0),
+  busy: airStrafeSyncSession.clearBusy,
+  metrics: computed(() => {
+    const air = airStrafeSyncSession.snapshot.value;
+    const coordination = air ? airSessionCoordinationRate(air) : null;
+    return [
+      { id: 'jumps', labelKey: 'home.metricValidJumps', value: String(air?.validJumpCount ?? 0) },
+      {
+        id: 'coordination',
+        labelKey: 'home.metricCoordinationRate',
+        value: coordination == null ? '—' : String(Math.round(coordination * 100)),
+        suffix: coordination == null ? undefined : '%',
+      },
+      { id: 'accels', labelKey: 'home.metricAccelCount', value: String(air?.sessionAccelCount ?? 0) },
+      { id: 'coverage', labelKey: 'home.metricCoverage', value: String(Math.round((air?.sessionCoverageRate ?? 0) * 100)), suffix: '%' },
+    ];
+  }),
+  async clear() {
+    try {
+      await airStrafeSyncSession.clear();
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  },
 };
 
 export const HUD_MODULES: readonly HudModuleDefinition[] = [
@@ -262,12 +421,41 @@ export const HUD_MODULES: readonly HudModuleDefinition[] = [
     categoryKey: 'home.counterCategory',
     descriptionKey: 'home.counterDescription',
     icon: Gauge,
+    iconClass: 'bg-accent/10 text-accent shadow-[inset_0_0_0_1px_rgb(74_144_226/0.20)]',
     preview: defineAsyncComponent(() => import('../components/home/CounterStrafingModulePreview.vue')),
     previewAdapter: counterStrafingPreviewAdapter,
     data: counterStrafingData,
     supportedHosts: ['desktopOverlay', 'gameBarWidget'],
     view: defineAsyncComponent(() => import('../views/CounterStrafingView.vue')),
     controller: counterStrafingController,
+  },
+  {
+    id: 'recoil-trace',
+    titleKey: 'home.recoilTraceTitle',
+    categoryKey: 'home.recoilTraceCategory',
+    descriptionKey: 'home.recoilTraceDescription',
+    icon: ChartSpline,
+    iconClass: 'bg-amber-500/12 text-amber-600 shadow-[inset_0_0_0_1px_rgb(245_158_11/0.22)]',
+    preview: defineAsyncComponent(() => import('../components/home/RecoilTraceModulePreview.vue')),
+    previewAdapter: recoilTracePreviewAdapter,
+    data: recoilTraceData,
+    supportedHosts: ['desktopOverlay', 'gameBarWidget'],
+    view: defineAsyncComponent(() => import('../views/RecoilTraceView.vue')),
+    controller: recoilTraceController,
+  },
+  {
+    id: 'air-strafe-sync',
+    titleKey: 'home.airStrafeSyncTitle',
+    categoryKey: 'home.airStrafeSyncCategory',
+    descriptionKey: 'home.airStrafeSyncDescription',
+    icon: MoveHorizontal,
+    iconClass: 'bg-violet-500/12 text-violet-600 shadow-[inset_0_0_0_1px_rgb(139_92_246/0.22)]',
+    preview: defineAsyncComponent(() => import('../components/home/AirStrafeSyncModulePreview.vue')),
+    previewAdapter: airStrafeSyncPreviewAdapter,
+    data: airStrafeSyncData,
+    supportedHosts: ['desktopOverlay', 'gameBarWidget'],
+    view: defineAsyncComponent(() => import('../views/AirStrafeSyncView.vue')),
+    controller: airStrafeSyncController,
   },
 ] as const;
 
