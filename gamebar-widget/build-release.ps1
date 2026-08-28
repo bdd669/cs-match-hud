@@ -21,6 +21,88 @@ $CertThumbprint = ([string]$SigningContract.certificateThumbprint -replace '[^0-
 $TimestampUrl = [string]$SigningContract.timestampUrl
 $TimestampDigestAlgorithm = [string]$SigningContract.timestampDigestAlgorithm
 
+function Get-TimestampUrls {
+    $urls = @()
+    $candidates = @($TimestampUrl)
+    if ($SigningContract.PSObject.Properties.Name -contains 'timestampUrls') {
+        $candidates += @($SigningContract.timestampUrls)
+    }
+    $candidates += @(
+        'http://timestamp.digicert.com',
+        'http://timestamp.sectigo.com',
+        'http://timestamp.comodoca.com/rfc3161',
+        'http://timestamp.globalsign.com/tsa/r6advanced1',
+        'http://ts.ssl.com',
+        'http://timestamp.acs.microsoft.com'
+    )
+    foreach ($candidate in $candidates) {
+        $url = [string]$candidate
+        if ($url -and ($urls -notcontains $url)) {
+            $urls += $url
+        }
+    }
+    return @($urls)
+}
+
+function Find-SignTool {
+    $kitsRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+    if (Test-Path -LiteralPath $kitsRoot) {
+        $found = Get-ChildItem -LiteralPath $kitsRoot -Directory -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending |
+            ForEach-Object { Join-Path $_.FullName 'x64\signtool.exe' } |
+            Where-Object { Test-Path -LiteralPath $_ } |
+            Select-Object -First 1
+        if ($found) { return $found }
+    }
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (Test-Path $vswhere) {
+        $found = & $vswhere -latest -find '**\signtool.exe' | Where-Object { $_ -match '\\x64\\signtool\.exe$' } | Select-Object -First 1
+        if ($found) { return $found }
+    }
+    return $null
+}
+
+function Find-BuiltPackage {
+    $appxSearchRoots = @(
+        (Join-Path $ProjectDir 'bin\x64\Release\AppPackages'),
+        (Join-Path $ProjectDir 'AppPackages')
+    )
+    foreach ($searchRoot in $appxSearchRoots) {
+        if (-not (Test-Path $searchRoot)) { continue }
+        $appx = Get-ChildItem -Path $searchRoot -Include '*.appx', '*.msix' -Recurse -File |
+            Where-Object { $_.Name -notmatch '\.(appxsym|appxupload)$' } |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+        if ($appx) { return $appx }
+    }
+    return $null
+}
+
+function Test-PackageTimestamp([string]$PackagePath) {
+    $signature = Get-AuthenticodeSignature -LiteralPath $PackagePath
+    return [bool]$signature.SignerCertificate -and [bool]$signature.TimeStamperCertificate
+}
+
+function Sign-PackageWithTimestamp([string]$PackagePath) {
+    $signtool = Find-SignTool
+    if (-not $signtool) {
+        throw 'SignTool not found. Install the Windows 10/11 SDK (Signing Tools).'
+    }
+    $urls = Get-TimestampUrls
+    foreach ($url in $urls) {
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+            Write-Host "==> Sign with timestamp $url (attempt $attempt of 3)"
+            & $signtool sign /fd SHA256 /td $TimestampDigestAlgorithm /tr $url /f $PfxPath /p $CertPassword $PackagePath
+            if ($LASTEXITCODE -eq 0 -and (Test-PackageTimestamp $PackagePath)) {
+                Write-Host "==> Timestamp succeeded: $url"
+                return
+            }
+            Start-Sleep -Seconds (2 * $attempt)
+        }
+    }
+    throw "Failed to timestamp $PackagePath after trying: $($urls -join ', ')"
+}
+
 function Find-MsBuild {
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
     if (Test-Path $vswhere) {
@@ -119,26 +201,20 @@ $buildArgs = @(
     '/v:minimal'
 )
 & $msbuild @buildArgs
-if ($LASTEXITCODE -ne 0) {
-    throw "MSBuild failed with exit code $LASTEXITCODE"
-}
+$msbuildExit = $LASTEXITCODE
+$appx = Find-BuiltPackage
 
-$appxSearchRoots = @(
-    (Join-Path $ProjectDir 'bin\x64\Release\AppPackages'),
-    (Join-Path $ProjectDir 'AppPackages')
-)
-$appx = $null
-foreach ($searchRoot in $appxSearchRoots) {
-    if (-not (Test-Path $searchRoot)) { continue }
-    $appx = Get-ChildItem -Path $searchRoot -Include '*.appx', '*.msix' -Recurse -File |
-        Where-Object { $_.Name -notmatch '\.(appxsym|appxupload)$' } |
-        Sort-Object LastWriteTime -Descending |
-        Select-Object -First 1
-    if ($appx) { break }
-}
-
-if (-not $appx) {
+if ($msbuildExit -ne 0) {
+    if (-not $appx) {
+        throw "MSBuild failed with exit code $msbuildExit"
+    }
+    Write-Host "==> MSBuild signing/timestamp failed (exit $msbuildExit). Retrying SignTool with fallback timestamp servers..."
+    Sign-PackageWithTimestamp $appx.FullName
+} elseif (-not $appx) {
     throw 'No .appx or .msix found under AppPackages'
+} elseif (-not (Test-PackageTimestamp $appx.FullName)) {
+    Write-Host '==> Package is missing an RFC 3161 timestamp. Signing with fallback timestamp servers...'
+    Sign-PackageWithTimestamp $appx.FullName
 }
 
 Write-Host "==> Package found: $($appx.FullName)"

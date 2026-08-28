@@ -3,5 +3,13 @@
   "publisher": "CN=CSMatchHud",
   "certificateThumbprint": "8005CBD17FDF0C930BFF685ADD8782839E945E26",
   "timestampUrl": "http://timestamp.digicert.com",
+  "timestampUrls": [
+    "http://timestamp.digicert.com",
+    "http://timestamp.sectigo.com",
+    "http://timestamp.comodoca.com/rfc3161",
+    "http://timestamp.globalsign.com/tsa/r6advanced1",
+    "http://ts.ssl.com",
+    "http://timestamp.acs.microsoft.com"
+  ],
   "timestampDigestAlgorithm": "SHA256"
 }
