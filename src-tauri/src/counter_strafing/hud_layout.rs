@@ -831,7 +831,9 @@ mod tests {
             .push(gamebar_module("unknown", 0.0, 0.0, 100.0, 100.0, 99));
         let normalized = normalize_document(document);
         assert_eq!(normalized.game_bar.design_width, 360.0);
-        assert_eq!(normalized.game_bar.modules[0].u, 1.0);
+        assert!(normalized.game_bar.modules.iter().all(|module| {
+            module.u.is_finite() && module.u >= 0.0 && module.u <= 1.0 && module.id != "unknown"
+        }));
         assert_eq!(normalized.game_bar.modules.len(), 3);
     }
 

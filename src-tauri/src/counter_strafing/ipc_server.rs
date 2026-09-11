@@ -567,12 +567,18 @@ impl IpcServer {
         self.stop_flag.store(true, Ordering::SeqCst);
         self.snapshot_signal.bump();
         ipc_port_discovery::write_ipc_port_discovery_inactive(self.port);
-        if let Ok(mut guard) = self.listener.lock() {
-            *guard = None;
-        }
+        // Take the listener out of the mutex first. Dropping a Windows
+        // TcpListener while a cloned handle is in accept() can block; doing
+        // that while still holding the slot lock deadlocks the accept loop.
+        let listener = self
+            .listener
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take());
         if let Some(handle) = self.handle.take() {
             let _ = join_with_timeout(handle, IPC_STOP_JOIN_TIMEOUT);
         }
+        drop(listener);
         ipc_port_discovery::clear_ipc_port_discovery();
     }
 }
@@ -617,7 +623,10 @@ fn server_loop(
             listener.try_clone()
         };
         let accept_result = match cloned {
-            Ok(listener) => listener.accept(),
+            Ok(listener) => {
+                let _ = listener.set_nonblocking(true);
+                listener.accept()
+            }
             Err(_) => break,
         };
 
@@ -1345,15 +1354,17 @@ mod tests {
                 let Some(listener) = cloned else {
                     return;
                 };
+                let _ = listener.set_nonblocking(true);
                 let _ = listener.accept();
                 thread::sleep(Duration::from_millis(5));
             }
         });
         thread::sleep(Duration::from_millis(15));
-        *slot.lock().unwrap() = None;
+        let listener = slot.lock().unwrap().take();
         handle
             .join()
-            .expect("accept loop should exit after listener drop");
+            .expect("accept loop should exit after listener is taken from the slot");
+        drop(listener);
     }
 
     #[test]

@@ -231,7 +231,17 @@ async function main() {
   console.log(`Lunaris Widget 上传: ${zipName}`);
   verifyWidgetArchive(zipPath);
   await ensureVersion(versionTag);
-  const { sha256 } = await uploadFile(zipPath, versionTag, zipName);
+  let sha256;
+  try {
+    ({ sha256 } = await uploadFile(zipPath, versionTag, zipName));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!message.toLowerCase().includes('already exists')) {
+      throw error;
+    }
+    console.log(`版本中已有 ${zipName}，跳过 ZIP 上传`);
+    sha256 = await computeSha256(zipPath);
+  }
 
   const manifest = {
     schemaVersion: 1,
@@ -242,7 +252,15 @@ async function main() {
   };
   const manifestPath = join(WIDGET_RELEASE_DIR, MANIFEST_FILE_NAME);
   writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
-  await uploadFile(manifestPath, versionTag, MANIFEST_FILE_NAME);
+  try {
+    await uploadFile(manifestPath, versionTag, MANIFEST_FILE_NAME);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!message.toLowerCase().includes('already exists')) {
+      throw error;
+    }
+    console.log(`版本中已有 ${MANIFEST_FILE_NAME}，跳过清单上传`);
+  }
 
   await lunarisRequest(`/projects/${PROJECT_SLUG}/versions/${versionTag}/set-latest`, {
     method: 'POST',
