@@ -8,11 +8,11 @@ import {
   DEFAULT_RECOIL_TRACE_STROKE_WIDTH,
 } from '@core/counter-strafing/hudDisplay';
 import { createTraceProjection, projectTracePoint } from './recoilTraceGeometry';
+import { localize as l } from '../../i18n';
 
 const props = withDefaults(defineProps<{
   trace?: RecoilTraceRecord | null;
-  average?: TracePoint[];
-  samples?: RecoilTraceRecord[];
+  showText?: boolean;
   compact?: boolean;
   emptyLabel?: string;
   countsPerPixel?: number;
@@ -20,8 +20,7 @@ const props = withDefaults(defineProps<{
   strokeColor?: string;
 }>(), {
   trace: null,
-  average: () => [],
-  samples: () => [],
+  showText: true,
   compact: false,
   emptyLabel: 'Waiting for fire input',
   countsPerPixel: 10,
@@ -42,8 +41,6 @@ const projection = computed(() => createTraceProjection(
 
 const currentStrokeWidth = computed(() => clampRecoilTraceStrokeWidth(props.strokeWidth));
 const currentStrokeColor = computed(() => clampRecoilTraceStrokeColor(props.strokeColor));
-const averageStrokeWidth = computed(() => Math.max(0.5, currentStrokeWidth.value * 0.75));
-const averageStrokeColor = computed(() => colorWithAlpha(currentStrokeColor.value, 0.45));
 const originFill = computed(() => currentStrokeColor.value);
 
 onMounted(() => {
@@ -71,41 +68,20 @@ function path(points: TracePoint[]): string {
   }).join(' ');
 }
 
-function colorWithAlpha(hex: string, alpha: number): string {
-  const value = clampRecoilTraceStrokeColor(hex).slice(1);
-  const r = Number.parseInt(value.slice(0, 2), 16);
-  const g = Number.parseInt(value.slice(2, 4), 16);
-  const b = Number.parseInt(value.slice(4, 6), 16);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
-
 const origin = computed(() => mapPoint({ t: 0, x: 0, y: 0 }));
 </script>
 
 <template>
-  <div ref="root" class="relative h-full min-h-28 w-full overflow-hidden">
+  <div ref="root" class="relative h-full w-full overflow-hidden" :class="compact ? 'min-h-0' : 'min-h-28'">
     <svg
       class="block h-full w-full"
       :viewBox="`0 0 ${width} ${height}`"
       preserveAspectRatio="none"
       role="img"
-      aria-label="Recoil raw input trace"
+      :aria-label="l('压枪原始输入轨迹', 'Raw recoil input trace')"
     >
       <line :x1="origin[0]" y1="8" :x2="origin[0]" :y2="height - 8" class="trace-axis" />
       <line x1="8" :y1="origin[1]" :x2="width - 8" :y2="origin[1]" class="trace-axis" />
-      <path
-        v-for="sample in samples"
-        :key="sample.timestampMs"
-        :d="path(sample.points)"
-        class="trace-sample"
-      />
-      <path
-        v-if="average?.length"
-        :d="path(average)"
-        class="trace-average"
-        :stroke="averageStrokeColor"
-        :stroke-width="averageStrokeWidth"
-      />
       <path
         v-if="trace?.points.length"
         :d="path(trace.points)"
@@ -115,11 +91,11 @@ const origin = computed(() => mapPoint({ t: 0, x: 0, y: 0 }));
       />
       <circle :cx="origin[0]" :cy="origin[1]" r="2.5" class="trace-origin" :fill="originFill" />
     </svg>
-    <span v-if="!trace?.points.length" class="absolute inset-0 flex items-center justify-center text-[11px] text-white/45">
+    <span v-if="showText && !trace?.points.length" class="absolute inset-0 flex items-center justify-center px-3 text-center text-[11px] text-white/45">
       {{ emptyLabel }}
     </span>
     <span
-      v-if="!compact && trace"
+      v-if="showText && !compact && trace"
       class="pointer-events-none absolute bottom-1.5 right-2 text-[10px] tabular-nums text-white/45"
     >
       {{ Math.round(trace.totalX) }}, {{ Math.round(trace.totalY) }} raw
@@ -131,17 +107,6 @@ const origin = computed(() => mapPoint({ t: 0, x: 0, y: 0 }));
 .trace-axis {
   stroke: rgba(255, 255, 255, 0.11);
   stroke-width: 1;
-  vector-effect: non-scaling-stroke;
-}
-.trace-sample {
-  fill: none;
-  stroke: rgba(148, 163, 184, 0.13);
-  stroke-width: 1;
-  vector-effect: non-scaling-stroke;
-}
-.trace-average {
-  fill: none;
-  stroke-dasharray: 5 4;
   vector-effect: non-scaling-stroke;
 }
 .trace-current {

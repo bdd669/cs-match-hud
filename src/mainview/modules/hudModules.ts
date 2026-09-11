@@ -372,8 +372,7 @@ const recoilTraceData: HudModuleDataCapability = {
     const recoil = recoilTraceSession.snapshot.value;
     return [
       { id: 'samples', labelKey: 'home.metricSamples', value: String(recoil?.sessionSampleCount ?? 0) },
-      { id: 'spread', labelKey: 'home.metricHorizontalSpread', value: String(Math.round(recoil?.horizontalDispersion ?? 0)), suffix: ' raw' },
-      { id: 'repeatability', labelKey: 'home.metricRepeatability', value: String(Math.round((recoil?.repeatability ?? 0) * 100)), suffix: '%' },
+      { id: 'vertical', labelKey: 'home.metricRecoilVerticalInput', value: String(Math.round(recoil?.verticalCompensation ?? 0)), suffix: ' raw' },
     ];
   }),
   async clear() {

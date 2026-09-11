@@ -684,36 +684,7 @@ namespace CSMatchHudWidget
             var currentPoints = record == null
                 ? new List<RawTracePoint>()
                 : ReadTracePoints(JsonHelpers.GetArray(record, "points"));
-            var averagePoints = ReadTracePoints(JsonHelpers.GetArray(snapshot, "averageTrace"));
-            DrawRecoilTrace(RecoilChart, currentPoints, averagePoints, active, countsPerPixel, strokeWidth, strokeColor);
-
-            string meta = null;
-            if (!JsonHelpers.GetBool(snapshot, "sampleValid", true))
-            {
-                meta = JsonHelpers.GetString(snapshot, "invalidReason", L("样本已失效", "Invalid sample"));
-            }
-            else if (currentPoints.Count == 0)
-            {
-                if (!JsonHelpers.GetBool(snapshot, "listening"))
-                {
-                    meta = L("记录器未开启", "Recorder stopped");
-                }
-                else if (TryGetObject(snapshot, "inputDiagnostics", out var diagnostics)
-                    && JsonHelpers.GetNumber(diagnostics, "receivedEvents") <= 0)
-                {
-                    meta = L("未收到 Raw Input", "No Raw Input received");
-                }
-                else if (!JsonHelpers.GetBool(snapshot, "contextAllowed", true))
-                {
-                    meta = L("等待 CS2 前台", "Waiting for foreground CS2");
-                }
-                else
-                {
-                    meta = L("等待开火", "Waiting for fire");
-                }
-            }
-            RecoilHeader.Visibility = string.IsNullOrEmpty(meta) ? Visibility.Collapsed : Visibility.Visible;
-            RecoilMetaText.Text = meta ?? string.Empty;
+            DrawRecoilTrace(RecoilChart, currentPoints, active, countsPerPixel, strokeWidth, strokeColor);
         }
 
         private void ApplyAirSyncSnapshot(JsonObject root, bool force)
@@ -749,17 +720,11 @@ namespace CSMatchHudWidget
             var direction = JsonHelpers.GetString(snapshot, "directionState", "idle");
             var elapsed = JsonHelpers.GetNumber(snapshot, "elapsedMs");
             var windowMs = Math.Max(1, JsonHelpers.GetNumber(snapshot, "inferredWindowMs"));
-            var sessionSync = Clamp01(JsonHelpers.GetNumber(snapshot, "sessionSyncRate"));
-            var sessionCoverage = Clamp01(JsonHelpers.GetNumber(snapshot, "sessionCoverageRate"));
-            var sessionCoordination = modelVersion >= 2 && snapshot.ContainsKey("sessionCoordinationRate")
-                ? Clamp01(JsonHelpers.GetNumber(snapshot, "sessionCoordinationRate"))
-                : sessionCoverage > 0 ? Clamp01(sessionSync / sessionCoverage) : 0;
             var accelCount = (int)Math.Max(0, JsonHelpers.GetNumber(snapshot, "currentAccelCount"));
             var progress = active
                 ? Clamp01(elapsed / windowMs)
                 : hasLastRecord ? 1 : 0;
             var syncText = rated ? $"{coordination * 100:F0}%" : "—";
-            var sessionText = sessionCoverage > 0 ? $"{sessionCoordination * 100:F0}%" : "—";
             var quality = rated
                 ? (coordination >= 0.9 ? "perfect" : coordination >= 0.8 ? "good" : coordination >= 0.6 ? "ok" : "poor")
                 : "idle";
@@ -773,7 +738,7 @@ namespace CSMatchHudWidget
             SetBarProgress(AirBarFillCol, AirBarRestCol, progress);
             AirBarFill.Background = AirFillBrush(direction, active, quality);
             ApplyAirAccelCombo(accelCount);
-            AirMetaText.Text = $"{L("推算有效", "Est. effective")} {sync * 100:F0}%  ·  {L("会话协调", "Session coord.")} {sessionText}";
+            AirStatusText.Visibility = Visibility.Collapsed;
         }
 
         private void ApplyAirAccelCombo(int accelCount)
@@ -901,14 +866,13 @@ namespace CSMatchHudWidget
         private void DrawRecoilTrace(
             Canvas canvas,
             IReadOnlyList<RawTracePoint> current,
-            IReadOnlyList<RawTracePoint> average,
             bool active,
             double countsPerPixel,
             double strokeWidth,
             string strokeColor)
         {
             canvas.Children.Clear();
-            if (canvas.ActualWidth < 2 || canvas.ActualHeight < 2 || (current.Count == 0 && average.Count == 0))
+            if (canvas.ActualWidth < 2 || canvas.ActualHeight < 2)
             {
                 return;
             }
@@ -923,16 +887,15 @@ namespace CSMatchHudWidget
             canvas.Children.Add(new Line { X1 = origin.X, X2 = origin.X, Y1 = 0, Y2 = canvas.ActualHeight, Stroke = axisBrush, StrokeThickness = 1 });
 
             var currentColor = ParseTraceColor(strokeColor, active ? (byte)0xB0 : (byte)0xFF);
-            if (average.Count > 0)
+            var originMarker = new Ellipse
             {
-                var averageLine = CreateTracePolyline(
-                    average,
-                    project,
-                    Color.FromArgb(0x73, currentColor.R, currentColor.G, currentColor.B),
-                    Math.Max(0.5, strokeWidth * 0.75));
-                averageLine.StrokeDashArray = new DoubleCollection { 4, 4 };
-                canvas.Children.Add(averageLine);
-            }
+                Width = 5,
+                Height = 5,
+                Fill = new SolidColorBrush(currentColor),
+            };
+            Canvas.SetLeft(originMarker, origin.X - 2.5);
+            Canvas.SetTop(originMarker, origin.Y - 2.5);
+            canvas.Children.Add(originMarker);
             if (current.Count > 0)
             {
                 canvas.Children.Add(CreateTracePolyline(current, project, currentColor, strokeWidth));
@@ -1009,15 +972,15 @@ namespace CSMatchHudWidget
 
         private void SetRecoilUnavailable()
         {
-            RecoilChart.Children.Clear();
-            RecoilHeader.Visibility = Visibility.Visible;
-            RecoilMetaText.Text = L("当前主程序暂不支持", "Unavailable with the current desktop app");
+            DrawRecoilTrace(RecoilChart, Array.Empty<RawTracePoint>(), false, 10, 1, "#F8FAFC");
         }
 
         private void SetAirSyncUnavailable()
         {
             ResetAirSyncVisuals();
-            AirMetaText.Text = L("当前主程序暂不支持", "Unavailable with the current desktop app");
+            AirSyncRateText.Text = string.Empty;
+            AirStatusText.Text = L("当前主程序暂不支持", "Unavailable with the current desktop app");
+            AirStatusText.Visibility = Visibility.Visible;
         }
 
         private void ResetAirSyncVisuals()
@@ -1033,25 +996,18 @@ namespace CSMatchHudWidget
             _lastAirAccelCount = -1;
             AirAccelText.Text = string.Empty;
             AirAccelText.Visibility = Visibility.Collapsed;
-            AirMetaText.Text = $"{L("切键延迟", "Switch delay")} —  ·  {L("平均", "avg")} —";
+            AirStatusText.Visibility = Visibility.Collapsed;
         }
 
         private void ResetExtendedVisuals()
         {
-            RecoilChart.Children.Clear();
+            DrawRecoilTrace(RecoilChart, Array.Empty<RawTracePoint>(), false, 10, 1, "#F8FAFC");
             _lastRecoilRevision = ulong.MaxValue;
             _lastRecoilCountsPerPixel = double.NaN;
             _lastRecoilStrokeWidth = double.NaN;
             _lastRecoilStrokeColor = null;
             _lastAirSyncRevision = ulong.MaxValue;
-            RecoilHeader.Visibility = Visibility.Visible;
-            RecoilMetaText.Text = L("等待开火", "Waiting for fire");
             ResetAirSyncVisuals();
-        }
-
-        private void ApplyExtendedLocale()
-        {
-            AirMetaText.Text = $"{L("切键延迟", "Switch delay")} —  ·  {L("平均", "avg")} —";
         }
 
         private sealed class WidgetModulePlacement

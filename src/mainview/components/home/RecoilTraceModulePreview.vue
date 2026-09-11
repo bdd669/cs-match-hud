@@ -4,7 +4,6 @@ import type {
   RecoilTraceRecord,
   RecoilTraceSnapshot,
 } from '@core/counter-strafing/types';
-import { localize as l } from '../../i18n';
 import type { HudModulePreviewMode } from '../../modules/hudModules';
 import RecoilTraceChart from '../counter-strafing/RecoilTraceChart.vue';
 import {
@@ -26,7 +25,6 @@ const props = defineProps<{
 }>();
 
 const DEMO_POINTS = createRecoilPreviewPoints(240, 1_520, 0.35);
-const DEMO_AVERAGE = createRecoilPreviewPoints(180, 1_420, 0.1);
 const DEMO_TRACE: RecoilTraceRecord = {
   timestampMs: 1,
   durationMs: 1_420,
@@ -68,28 +66,6 @@ const displayed = computed(() => (
     ? animatedDemoTrace.value
     : recoil.value?.liveTrace ?? recoil.value?.lastTrace ?? null
 ));
-const average = computed(() => (
-  useDemo.value
-    ? DEMO_AVERAGE.slice(0, demoPointCount.value)
-    : recoil.value?.averageTrace ?? []
-));
-const emptyLabel = computed(() => {
-  if (props.mode === 'starting') return l('正在启动', 'Starting');
-  if (props.mode === 'stopping') return l('正在停止', 'Stopping');
-  if (!props.enabled) return l('记录器未开启', 'Recorder stopped');
-  if ((recoil.value.inputDiagnostics?.receivedEvents ?? 0) === 0) {
-    return l('未收到 Raw Input', 'No Raw Input received');
-  }
-  if (recoil.value.invalidReason) return recoil.value.invalidReason;
-  if (recoil.value.contextAllowed === false) return l('等待 CS2 前台', 'Waiting for foreground CS2');
-  return l('等待开火', 'Waiting for fire');
-});
-const sourceLabel = computed(() => {
-  if (useDemo.value) return l('效果示例', 'Demo');
-  if (props.mode === 'starting') return l('正在启动', 'Starting');
-  if (props.mode === 'stopping') return l('正在停止', 'Stopping');
-  return displayed.value ? l('本次记录', 'Session') : l('等待开火', 'Waiting');
-});
 </script>
 
 <template>
@@ -102,19 +78,13 @@ const sourceLabel = computed(() => {
       decoding="async"
     />
     <div class="pointer-events-none absolute inset-0 bg-black/48" aria-hidden="true" />
-    <span
-      class="pointer-events-none absolute right-2 top-2 z-20 whitespace-nowrap rounded bg-black/45 px-1.5 py-1 text-[9px] font-semibold leading-none text-white/78 shadow-[inset_0_0_0_1px_rgb(255_255_255/0.12)] backdrop-blur-sm"
-    >
-      {{ sourceLabel }}
-    </span>
     <RecoilTraceChart
       class="relative h-full min-h-0 w-full px-2 py-1.5"
       :trace="displayed"
-      :average="average"
       :counts-per-pixel="recoil?.countsPerPixel ?? 10"
       :stroke-width="recoil?.strokeWidth ?? DEFAULT_RECOIL_TRACE_STROKE_WIDTH"
       :stroke-color="recoil?.strokeColor ?? DEFAULT_RECOIL_TRACE_STROKE_COLOR"
-      :empty-label="emptyLabel"
+      :show-text="false"
       compact
     />
   </div>

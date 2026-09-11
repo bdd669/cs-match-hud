@@ -37,11 +37,8 @@ function emptySnapshot(): RecoilTraceSnapshot {
     strokeColor: DEFAULT_RECOIL_TRACE_STROKE_COLOR,
     liveTrace: null,
     lastTrace: null,
-    averageTrace: [],
     sessionSampleCount: 0,
-    horizontalDispersion: 0,
     verticalCompensation: 0,
-    repeatability: 0,
     recentTraces: [],
   };
 }

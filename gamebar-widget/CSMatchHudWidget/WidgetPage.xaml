@@ -136,14 +136,7 @@
                     BorderThickness="0"
                     CornerRadius="6">
                     <Grid x:Name="RecoilContent" Margin="6,4">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="*"/>
-                        </Grid.RowDefinitions>
-                        <Grid x:Name="RecoilHeader" Margin="0,0,0,2">
-                            <TextBlock x:Name="RecoilMetaText" Text="等待开火" HorizontalAlignment="Center" Style="{StaticResource HudStatValueStyle}"/>
-                        </Grid>
-                        <Canvas x:Name="RecoilChart" Grid.Row="1" SizeChanged="OnRecoilChartSizeChanged"/>
+                        <Canvas x:Name="RecoilChart" SizeChanged="OnRecoilChartSizeChanged"/>
                     </Grid>
                 </Border>
 
@@ -158,7 +151,6 @@
                         <Grid.RowDefinitions>
                             <RowDefinition Height="*"/>
                             <RowDefinition Height="8"/>
-                            <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
                         <Grid VerticalAlignment="Center">
                             <Grid.ColumnDefinitions>
@@ -247,7 +239,7 @@
                                 <Border x:Name="AirBarFill" Grid.Column="0" CornerRadius="3" Background="#FF34D399"/>
                             </Grid>
                         </Grid>
-                        <TextBlock x:Name="AirMetaText" Grid.Row="2" Text="推算有效 —  ·  会话协调 —" HorizontalAlignment="Center" Style="{StaticResource HudStatLabelStyle}" FontSize="10" Foreground="#7AF8FAFC"/>
+                        <TextBlock x:Name="AirStatusText" Grid.RowSpan="2" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" IsHitTestVisible="False" Visibility="Collapsed" Style="{StaticResource HudStatLabelStyle}"/>
                     </Grid>
                 </Border>
             </Canvas>

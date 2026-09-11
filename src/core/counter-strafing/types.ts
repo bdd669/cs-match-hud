@@ -180,11 +180,8 @@ export interface RecoilTraceSnapshot {
   strokeColor?: string;
   liveTrace?: RecoilTraceRecord | null;
   lastTrace?: RecoilTraceRecord | null;
-  averageTrace: TracePoint[];
   sessionSampleCount: number;
-  horizontalDispersion: number;
   verticalCompensation: number;
-  repeatability: number;
   recentTraces: RecoilTraceRecord[];
 }
 

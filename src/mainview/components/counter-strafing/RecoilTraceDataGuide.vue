@@ -8,17 +8,7 @@ const chartLegend = computed(() => [
   {
     color: 'bg-sky-400',
     label: l('实时轨迹', 'Live path'),
-    desc: l('开火键按下到松开期间的原始鼠标位移；松开后会用净化后的有效段替换。坐标是 Raw Input 计数，不是弹着点。', 'Raw mouse displacement from fire press to release; after release the cleaned effective segment replaces it. Coordinates are Raw Input counts, not bullet impacts.'),
-  },
-  {
-    color: 'bg-white/55',
-    label: l('平均轨迹', 'Average path'),
-    desc: l('本次会话中所有完整、未损坏输入段在时间轴上对齐后的均值路径。', 'Mean path of every complete, undamaged segment in this session, aligned over time.'),
-  },
-  {
-    color: 'bg-sky-500/35',
-    label: l('历史轨迹', 'History paths'),
-    desc: l('最近若干次完整输入段的半透明叠加，用来对照本次与平均的偏移。', 'Recent complete segments overlaid at reduced opacity, for comparing this pull against the average.'),
+    desc: l('完整保留开火键按下到松开期间的原始鼠标位移，包括最后的甩动；松开后轨迹冻结。坐标是 Raw Input 计数，不是弹着点。', 'The full raw mouse path from fire press to release, including the final flick; the path freezes on release. Coordinates are Raw Input counts, not bullet impacts.'),
   },
 ]);
 </script>
@@ -33,10 +23,10 @@ const chartLegend = computed(() => [
         <div class="min-w-0">
           <h3 class="text-[15px] font-semibold text-fg">{{ l('功能概述', 'Overview') }}</h3>
           <p class="mt-1.5 text-[13px] leading-relaxed text-fg-secondary">
-            {{ l('压枪轨迹记录开火键按下到松开期间的原始鼠标路径，用来复盘压枪手感是否稳定、纵向补偿是否足够。它不读取游戏内存，也不模拟弹道或后坐力表。', 'Recoil trace records the raw mouse path from fire press to release, so you can review whether the pull is consistent and whether vertical compensation is enough. It does not read game memory or simulate bullet trajectories or recoil tables.') }}
+            {{ l('压枪轨迹记录开火键按下到松开期间的原始鼠标路径，帮助复盘输入方向与位移。图表只显示当前或上次轨迹，逐次记录可在统计列表中查看。', 'Recoil trace records the raw mouse path from fire press to release to review input direction and displacement. The chart shows the current or latest path; individual records remain in the statistics list.') }}
           </p>
           <p class="mt-2 text-[12px] leading-relaxed text-fg-muted">
-            {{ l('采集复用全局唯一 Raw Input 监听。可选的 CS2 数据联动使用官方 GSI 确认最后一次射击的时间上界并裁掉松键后的污染尾段；GSI 不是弹道或逐发时钟，断连时自动回退到高置信度的仅输入裁剪。', 'Capture uses the shared Raw Input listener. Optional CS2 data integration uses official GSI to confirm the last-shot time bound and trim polluted tails after release. GSI is not a ballistic or per-bullet clock, and the module falls back to high-confidence input-only trimming when disconnected.') }}
+            {{ l('采集复用全局唯一 Raw Input 监听。可选的 CS2 数据联动使用官方 GSI 过滤无效场景并确认射击，断连时回退到仅输入模式；两种模式都保留完整尾部。', 'Capture uses the shared Raw Input listener. Optional official CS2 GSI filters invalid contexts and confirms shots, falling back to input-only mode when disconnected. Both modes retain the full tail.') }}
           </p>
         </div>
       </div>
@@ -44,15 +34,15 @@ const chartLegend = computed(() => [
 
     <SettingsCard
       :title="l('轨迹图怎么看', 'How to read the chart')"
-      :description="l('实时、历史与平均共用同一固定比例尺', 'Live, history, and average traces share one fixed scale')"
+      :description="l('当前轨迹与上次轨迹共用同一固定比例尺', 'Current and latest paths share one fixed raw-count scale')"
       :icon="ChartSpline"
     >
       <div class="space-y-4">
         <p class="text-[13px] leading-relaxed text-fg-secondary">
-          {{ l('按下开火键开始一段输入，松开后完成样本。图中向上通常对应压枪时的纵向补偿方向；左右偏移表示水平拉枪是否走偏。比例尺、颜色和粗细可在 HUD 设置中调整，实时、历史、平均和 Widget 同步变化。', 'Press fire to start a segment and release to finish it. Upward motion is typically the vertical compensation of a recoil pull; left/right drift shows horizontal wander. Scale, color, and thickness can be changed in HUD settings for live, history, average, and Widget traces together.') }}
+            {{ l('按下开火键开始一段输入，松开时立即冻结，保留至下次开火。比例尺、颜色和粗细在主程序、桌面 HUD 和 Widget 中同步生效。', 'Press fire to start a segment; releasing freezes the path until the next press. Scale, color, and thickness apply consistently in the app, desktop HUD, and Widget.') }}
         </p>
         <p class="text-[12px] leading-relaxed text-fg-muted">
-          {{ l('有效段截止于松键时刻与最后一次弹药下降观测上界的较早者。GSI 只辅助确认尾段，不能对齐每一颗子弹。', 'The effective segment ends at the earlier of fire-release and the last ammo-drop observation bound. GSI only helps confirm the tail; it cannot align every bullet.') }}
+          {{ l('松键后的短暂等待只用于接收延迟的 GSI 射击确认，不再累计鼠标位移，也不会裁掉最后的甩动。持续按住开火键达到 10 秒时，该段输入会被丢弃。', 'The brief wait after release only receives delayed GSI shot confirmation. It adds no mouse movement and does not trim the final flick. A segment held for 10 seconds is discarded.') }}
         </p>
         <div class="grid gap-2 sm:grid-cols-2">
           <div
@@ -72,27 +62,21 @@ const chartLegend = computed(() => [
 
     <SettingsCard
       :title="l('统计指标', 'Metrics')"
-      :description="l('只统计完整且未损坏的开火输入段', 'Only complete, undamaged fire segments are scored')"
+      :description="l('只统计完整且未损坏的开火输入段', 'Only complete, undamaged fire segments are counted')"
       :icon="MousePointer2"
     >
       <ul class="space-y-2 text-[12px] leading-relaxed text-fg-secondary">
         <li>
-          {{ l('会话样本：本次记录中完成「按下并松开开火键」且通过射击确认的有效段数。干火或损坏段不会进入平均轨迹。', 'Session samples: Valid press-and-release fire segments that passed shot confirmation. Dry-fire or damaged segments are excluded from the average.') }}
+          {{ l('会话样本：本次记录中完成「按下并松开开火键」且通过射击确认的有效段数。干火或损坏段不会进入历史。', 'Session samples: Valid press-and-release segments that passed shot confirmation. Dry-fire or damaged segments are excluded from history.') }}
         </li>
         <li>
-          {{ l('水平离散：各次轨迹相对平均路径在水平方向的均方根偏差，单位 raw。数值越低，左右走枪越稳。', 'Horizontal spread: RMS horizontal deviation from the average path, in raw counts. Lower means less left/right wander.') }}
-        </li>
-        <li>
-          {{ l('纵向补偿：各次完整输入段纵向位移绝对值的均值，单位 raw。用来对照压枪下拉是否足够，而不是弹着点距离。', 'Vertical input: Mean absolute vertical displacement of complete segments, in raw counts. Use it to judge whether the downward pull is enough, not impact distance.') }}
-        </li>
-        <li>
-          {{ l('重复性：相对平均路径的形状接近程度。越接近 100%，多次压枪路径越重合。', 'Repeatability: How closely successive paths match the average. Closer to 100% means more repeatable pulls.') }}
+          {{ l('纵向输入：会话中各次完整有效输入段纵向位移绝对值的均值，单位 raw。它反映鼠标输入幅度，不表示实际弹着点距离。', 'Vertical input: Mean absolute vertical displacement of complete valid segments in the session, in raw counts. It describes mouse-input magnitude, not impact distance.') }}
         </li>
       </ul>
       <div class="flex gap-2.5 rounded-lg border border-border-subtle bg-elevated/30 px-3.5 py-3">
         <Info class="mt-0.5 h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
         <p class="text-[11px] leading-relaxed text-fg-muted">
-          {{ l('轨迹统计与急停、空中同步率相互独立。清空本页统计不会影响其他模块。损坏或未完成的输入段不会进入平均轨迹。', 'Trace statistics are independent of counter-strafe and air sync. Clearing this page does not affect other modules. Damaged or incomplete segments are excluded from the average.') }}
+          {{ l('轨迹统计与急停、空中同步率相互独立。清空本页统计不会影响其他模块。', 'Trace statistics are independent of counter-strafe and air sync. Clearing this page does not affect other modules.') }}
         </p>
       </div>
     </SettingsCard>
@@ -105,11 +89,11 @@ const chartLegend = computed(() => [
         </li>
         <li class="flex gap-2.5">
           <span class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-sky-500" aria-hidden="true" />
-          <span>{{ l('先看重复性与水平离散，再看纵向补偿。路径乱、左右晃，通常比“拉得不够深”更先暴露问题。', 'Read repeatability and horizontal spread before vertical compensation. A wandering path usually shows up before a pull that is simply too short.') }}</span>
+          <span>{{ l('结合轨迹方向、拐点与逐次位移复盘鼠标输入。游戏中的实际弹着点仍需在练习中观察。', 'Review input direction, turns, and each recorded displacement. Observe actual bullet impacts separately during practice.') }}</span>
         </li>
         <li class="flex gap-2.5">
           <span class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-sky-500" aria-hidden="true" />
-          <span>{{ l('比例尺只改变显示大小，不改变统计。调大 raw / px 会让同样的位移在图上看起来更短。', 'Scale only changes display size, not the statistics. A larger raw / px value makes the same motion look shorter.') }}</span>
+          <span>{{ l('比例尺只改变显示大小，不改变记录或统计。调大 raw / px 会让同样的位移在图上看起来更短。', 'Scale only changes display size, not records or statistics. A larger raw / px value makes the same movement look shorter.') }}</span>
         </li>
       </ul>
     </SettingsCard>

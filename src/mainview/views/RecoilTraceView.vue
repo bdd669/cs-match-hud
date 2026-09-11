@@ -168,6 +168,11 @@ const TRACE_COLOR_PRESETS = computed(() => [
 const selectedTraceColor = computed(() =>
   TRACE_COLOR_PRESETS.value.find((preset) => preset.color === cs.settings.value.recoilTraceStrokeColor) ?? null,
 );
+
+const overviewMetrics = computed(() => [
+  [l('会话样本', 'Session samples'), String(recoil.value?.sessionSampleCount ?? 0)],
+  [l('纵向输入', 'Vertical input'), `${Math.round(recoil.value?.verticalCompensation ?? 0)} raw`],
+]);
 </script>
 
 <template>
@@ -236,29 +241,23 @@ const selectedTraceColor = computed(() =>
             <div class="flex items-center justify-between border-b border-white/8 px-4 py-3 text-white">
               <div>
                 <p class="text-[12px] font-semibold">{{ l('鼠标按下至松开的原始路径', 'Raw path from mouse press to release') }}</p>
-                <p class="mt-0.5 text-[10px] text-white/45">{{ l('原始鼠标计数，不代表弹着点或真实弹道', 'Raw mouse counts, not bullet impacts or the real trajectory') }}</p>
+                <p class="mt-0.5 text-[10px] text-white/45">{{ l('原始鼠标计数，完整保留尾部；不代表弹着点或真实弹道', 'Raw mouse counts with the full tail retained; not bullet impacts or the real trajectory') }}</p>
               </div>
               <span class="text-[10px] tabular-nums text-white/50">{{ recoil?.sessionSampleCount ?? 0 }} {{ l('次完整输入段', 'segments') }}</span>
             </div>
             <div class="h-84 p-4">
               <RecoilTraceChart
                 :trace="displayedTrace"
-                :average="recoil?.averageTrace ?? []"
-                :samples="recoil?.recentTraces ?? []"
                 :counts-per-pixel="cs.settings.value.recoilTraceCountsPerPixel"
                 :stroke-width="cs.settings.value.recoilTraceStrokeWidth"
                 :stroke-color="cs.settings.value.recoilTraceStrokeColor"
+                :empty-label="recorderHint"
               />
             </div>
           </section>
 
-          <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <div v-for="item in [
-              [l('会话样本', 'Session samples'), recoil?.sessionSampleCount ?? 0],
-              [l('水平离散', 'Horizontal spread'), `${Math.round(recoil?.horizontalDispersion ?? 0)} raw`],
-              [l('纵向补偿', 'Vertical input'), `${Math.round(recoil?.verticalCompensation ?? 0)} raw`],
-              [l('重复性', 'Repeatability'), `${Math.round((recoil?.repeatability ?? 0) * 100)}%`],
-            ]" :key="item[0]" class="rounded-lg border border-border bg-surface px-4 py-3 shadow-sm">
+          <div class="grid gap-3 sm:grid-cols-2">
+            <div v-for="item in overviewMetrics" :key="item[0]" class="rounded-lg border border-border bg-surface px-4 py-3 shadow-sm">
               <p class="text-[10px] text-fg-muted">{{ item[0] }}</p>
               <p class="mt-1 text-[18px] font-semibold tabular-nums text-fg">{{ item[1] }}</p>
             </div>
@@ -268,22 +267,19 @@ const selectedTraceColor = computed(() =>
         <SettingsCard
           v-else-if="activeTab === 'statistics'"
           :title="l('本次会话轨迹', 'Session traces')"
-          :description="l('平均轨迹合并本次会话中所有完整且未损坏的鼠标输入段', 'The average combines every complete, undamaged mouse-input segment in this session')"
+          :description="l('逐次保留完整输入段的来源、时长与原始位移', 'Each complete segment keeps its input source, duration, and raw displacement')"
           :icon="BarChart3"
         >
           <div v-if="recoil?.recentTraces.length" class="overflow-hidden rounded-lg border border-border">
-            <div v-for="(record, index) in [...recoil.recentTraces].reverse()" :key="record.timestampMs" class="grid grid-cols-[1fr_auto_auto] items-center gap-3 border-b border-border-subtle px-3.5 py-3 last:border-b-0">
+            <div v-for="(record, index) in [...recoil.recentTraces].reverse()" :key="record.timestampMs" class="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 border-b border-border-subtle px-3.5 py-3 last:border-b-0">
               <div class="min-w-0">
                 <p class="truncate text-[12px] font-medium text-fg">#{{ recoil.recentTraces.length - index }}</p>
                 <p class="mt-0.5 text-[10px] text-fg-muted">
-                  {{ record.inputOnly ? l('仅输入推算', 'Input only') : l('GSI 辅助尾段确认', 'GSI tail confirmation') }}
-                  <span v-if="(record.trimmedTailMs ?? 0) > 0.5">
-                    · {{ l(`已裁剪 ${Math.round(record.trimmedTailMs ?? 0)} ms`, `Trimmed ${Math.round(record.trimmedTailMs ?? 0)} ms`) }}
-                  </span>
+                  {{ record.inputOnly ? l('仅输入推算', 'Input only') : l('GSI 射击确认', 'GSI shot confirmation') }}
                 </p>
               </div>
               <span class="text-[11px] tabular-nums text-fg-secondary">{{ Math.round(record.durationMs) }} ms</span>
-              <span class="text-[11px] tabular-nums text-fg-secondary">{{ Math.round(record.totalX) }}, {{ Math.round(record.totalY) }}</span>
+              <span class="text-[11px] tabular-nums text-fg-secondary">{{ Math.round(record.totalX) }}, {{ Math.round(record.totalY) }} raw</span>
             </div>
           </div>
           <div v-else class="flex min-h-32 flex-col items-center justify-center rounded-lg border border-dashed border-border text-center">
@@ -322,7 +318,7 @@ const selectedTraceColor = computed(() =>
                 <span class="text-[11px] tabular-nums text-fg-secondary">{{ cs.settings.value.recoilTraceCountsPerPixel }} raw / px</span>
               </span>
               <input class="mt-3 w-full accent-accent" type="range" min="2" max="64" step="1" :value="cs.settings.value.recoilTraceCountsPerPixel" @input="setTraceScale(Number(($event.target as HTMLInputElement).value))" />
-              <span class="mt-1 block text-[10px] text-fg-muted">{{ l('实时、历史、平均和 Widget 轨迹共用同一固定比例', 'Live, history, average, and Widget traces use the same fixed scale') }}</span>
+              <span class="mt-1 block text-[10px] text-fg-muted">{{ l('主程序、桌面 HUD 和 Widget 共用同一固定比例，只改变显示大小', 'The app, desktop HUD, and Widget share one fixed scale; only display size changes') }}</span>
             </label>
             <label class="block rounded-lg border border-border bg-elevated/30 px-4 py-3">
               <span class="flex items-center justify-between gap-4">

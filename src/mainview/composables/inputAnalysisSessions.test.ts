@@ -84,11 +84,8 @@ function recoilSnapshot(
     countsPerPixel: 10,
     liveTrace: null,
     lastTrace: recentTraces.at(-1) ?? null,
-    averageTrace: [],
     sessionSampleCount: recentTraces.length,
-    horizontalDispersion: 0,
     verticalCompensation: 0,
-    repeatability: 0,
     recentTraces,
   };
 }

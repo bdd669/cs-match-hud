@@ -1439,7 +1439,6 @@ namespace CSMatchHudWidget
             ShootingErrorLabel.Text = ShootingErrorLabelShadow.Text = L("误差", "Error");
             ShootingStableLabel.Text = ShootingStableLabelShadow.Text = L("稳定", "Stable");
             SetLinkState(_linkState);
-            ApplyExtendedLocale();
         }
 
         private static string FormatDiffMs(double diffMs)

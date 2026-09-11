@@ -2,7 +2,6 @@
 import { computed } from 'vue';
 import {
   airCurrentCoordinationRate,
-  airSessionCoordinationRate,
   type AirStrafeSyncSnapshot,
 } from '@core/counter-strafing/types';
 import { localize as l } from '../../i18n';
@@ -40,11 +39,6 @@ const fillTone = computed(() => airFillTone(
   props.snapshot.active,
   quality.value,
 ));
-const effectivePct = computed(() => Math.round(props.snapshot.currentSyncRate * 100));
-const sessionPct = computed(() => {
-  const value = airSessionCoordinationRate(props.snapshot);
-  return value == null ? '—' : `${Math.round(value * 100)}%`;
-});
 const showStatus = computed(() => Boolean(props.status) && !props.snapshot.active);
 const accelCount = computed(() => props.snapshot.currentAccelCount ?? 0);
 const showCombo = computed(() => accelCount.value > 0);
@@ -94,11 +88,6 @@ const rightKeyLabel = computed(() => props.snapshot.rightKeyLabel?.trim() || 'D'
 
     <div class="kz-air" :class="`kz-air--${fillTone}`">
       <div class="kz-air-fill" :style="{ width: `${progress * 100}%` }" />
-    </div>
-
-    <div class="kz-meta">
-      <span>{{ l('推算有效', 'Est. effective') }} {{ effectivePct }}%</span>
-      <span>{{ l('会话协调', 'Session coord.') }} {{ sessionPct }}</span>
     </div>
   </div>
 </template>
@@ -308,19 +297,6 @@ const rightKeyLabel = computed(() => props.snapshot.rightKeyLabel?.trim() || 'D'
 .kz-air--neutral .kz-air-fill { background: #fbbf24; }
 .kz-air--idle .kz-air-fill { background: rgb(148 163 184 / 0.7); }
 
-.kz-meta {
-  display: flex;
-  justify-content: space-between;
-  gap: 0.5rem;
-  font-family: ui-monospace, Consolas, monospace;
-  font-size: 10px;
-  line-height: 1;
-  color: rgb(248 250 252 / 0.48);
-  font-variant-numeric: tabular-nums;
-  text-shadow: 0 1px 2px rgb(0 0 0 / 0.8);
-}
-
-.kz-hud--compact .kz-meta,
 .kz-hud--compact .kz-status {
   display: none;
 }
@@ -340,8 +316,7 @@ const rightKeyLabel = computed(() => props.snapshot.rightKeyLabel?.trim() || 'D'
 }
 
 @container (max-height: 72px) {
-  .kz-status,
-  .kz-meta {
+  .kz-status {
     display: none;
   }
 

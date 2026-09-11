@@ -20,6 +20,7 @@ function moduleDefinition(
     categoryKey: 'category',
     descriptionKey: 'description',
     icon: {},
+    iconClass: '',
     view: {},
     supportedHosts: ['desktopOverlay', 'gameBarWidget'],
     controller: {

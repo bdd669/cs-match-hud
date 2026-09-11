@@ -16,9 +16,6 @@ const RECOIL_POINTS: usize = 128;
 const RECOIL_MAX_DURATION_SECS: f64 = 10.0;
 const RECOIL_HISTORY_LIMIT: usize = 100;
 const RECOIL_FINISH_DELAY_SECS: f64 = 0.080;
-const RECOIL_CHANGEPOINT_COSINE: f64 = 0.25;
-const RECOIL_BASIC_TAIL_MAX_SECS: f64 = 0.150;
-const RECOIL_BASIC_BODY_MIN_BINS: usize = 10;
 const ANALYSIS_LOCK_SLICE: Duration = Duration::from_millis(1);
 const EVENT_LOCK_CHUNK: usize = 32;
 const SNAPSHOT_LOCK_WAIT: Duration = Duration::from_millis(80);
@@ -53,12 +50,6 @@ struct RecoilBin {
     dy: f64,
 }
 
-impl RecoilBin {
-    fn magnitude(self) -> f64 {
-        (self.dx * self.dx + self.dy * self.dy).sqrt()
-    }
-}
-
 struct ActiveRecoil {
     started_at: f64,
     last_event_at: f64,
@@ -87,7 +78,7 @@ impl ActiveRecoil {
     fn add_move(&mut self, time_secs: f64, dx: i32, dy: i32) {
         let elapsed = (time_secs - self.started_at).max(0.0);
         let bin_index = (elapsed / RECOIL_BIN_SECS).floor() as usize;
-        if bin_index >= (RECOIL_MAX_DURATION_SECS / RECOIL_BIN_SECS) as usize {
+        if !time_secs.is_finite() || elapsed >= RECOIL_MAX_DURATION_SECS {
             self.invalid_reason = Some("输入段超时".to_string());
             return;
         }
@@ -210,7 +201,11 @@ impl RecoilAnalyzer {
         }
 
         if let RawInputKind::MouseMove { dx, dy } = event.kind {
-            if let Some(active) = self.active.as_mut() {
+            if let Some(active) = self
+                .active
+                .as_mut()
+                .filter(|active| active.released_at.is_none())
+            {
                 active.add_move(event.time_secs, dx, dy);
                 self.revision = self.revision.wrapping_add(1);
             }
@@ -239,7 +234,8 @@ impl RecoilAnalyzer {
     fn tick(&mut self, now: f64, context: &InputAnalysisContext) {
         self.set_context_allowed(context.recoil_allowed);
         if self.active.as_ref().is_some_and(|active| {
-            !now.is_finite() || now - active.started_at >= RECOIL_MAX_DURATION_SECS
+            !now.is_finite()
+                || active.released_at.unwrap_or(now) - active.started_at >= RECOIL_MAX_DURATION_SECS
         }) {
             self.discard_active("Fire button held for over 10 seconds; trace discarded");
             return;
@@ -270,30 +266,23 @@ impl RecoilAnalyzer {
             self.revision = self.revision.wrapping_add(1);
             return;
         }
-        let raw_duration = elapsed.max(RECOIL_BIN_SECS).min(RECOIL_MAX_DURATION_SECS);
+        let raw_duration = elapsed.max(RECOIL_BIN_SECS);
         if let Some(reason) = active.invalid_reason {
             self.invalid_reason = Some(reason);
             self.revision = self.revision.wrapping_add(1);
             return;
         }
 
-        let trimmed = trim_recoil_segment(
-            &active.bins,
-            active.started_at,
-            ended_at,
-            active.input_only,
-            &active.ammo_drops,
-        );
-        if trimmed.dry_fire {
+        let shot_confirmation_mode = if active.input_only {
+            RecoilShotConfirmationMode::None
+        } else if last_overlapping_drop(&active.ammo_drops, active.started_at, ended_at).is_some() {
+            RecoilShotConfirmationMode::GsiAmmoDrop
+        } else {
             self.invalid_reason = Some("未检测到弹药下降，已忽略干火输入段".to_string());
             self.revision = self.revision.wrapping_add(1);
             return;
-        }
-        let duration = trimmed
-            .duration_secs
-            .max(RECOIL_BIN_SECS)
-            .min(RECOIL_MAX_DURATION_SECS);
-        let points = resample_recoil(&trimmed.bins, duration);
+        };
+        let points = resample_recoil(&active.bins, raw_duration);
         let Some(last) = points.last().copied() else {
             self.invalid_reason = Some("输入段没有可用鼠标位移".to_string());
             self.revision = self.revision.wrapping_add(1);
@@ -307,15 +296,15 @@ impl RecoilAnalyzer {
         );
         let record = RecoilTraceRecord {
             timestamp_ms,
-            duration_ms: duration * 1000.0,
+            duration_ms: raw_duration * 1000.0,
             input_only: active.input_only,
             points,
             total_x: last.x,
             total_y: last.y,
             raw_duration_ms: raw_duration * 1000.0,
-            trimmed_tail_ms: trimmed.trimmed_tail_secs * 1000.0,
-            trim_reason: trimmed.trim_reason,
-            shot_confirmation_mode: trimmed.shot_confirmation_mode,
+            trimmed_tail_ms: 0.0,
+            trim_reason: RecoilTrimReason::None,
+            shot_confirmation_mode,
         };
         self.last_trace = Some(record.clone());
         self.history.push_back(record);
@@ -342,7 +331,8 @@ impl RecoilAnalyzer {
 
     fn snapshot(&self, history_limit: usize) -> RecoilTraceSnapshot {
         let live_trace = self.active.as_ref().map(|active| {
-            let duration = (active.last_event_at - active.started_at).max(RECOIL_BIN_SECS);
+            let ended_at = active.released_at.unwrap_or(active.last_event_at);
+            let duration = (ended_at - active.started_at).max(RECOIL_BIN_SECS);
             let points = resample_recoil(&active.bins, duration);
             let last = points.last().copied().unwrap_or_default();
             RecoilTraceRecord {
@@ -358,9 +348,7 @@ impl RecoilAnalyzer {
                 shot_confirmation_mode: RecoilShotConfirmationMode::None,
             }
         });
-        let samples: Vec<&RecoilTraceRecord> = self.history.iter().collect();
-        let (average_trace, horizontal_dispersion, vertical_compensation, repeatability) =
-            recoil_group_stats(&samples);
+        let vertical_compensation = recoil_vertical_compensation(self.history.iter());
 
         RecoilTraceSnapshot {
             revision: self.revision,
@@ -386,13 +374,8 @@ impl RecoilAnalyzer {
             stroke_color: default_recoil_trace_stroke_color(),
             live_trace,
             last_trace: self.last_trace.clone(),
-            average_trace: (samples.len() >= 3)
-                .then_some(average_trace)
-                .unwrap_or_default(),
             session_sample_count: self.history.len(),
-            horizontal_dispersion,
             vertical_compensation,
-            repeatability,
             recent_traces: self
                 .history
                 .iter()
@@ -1307,61 +1290,6 @@ fn score_air_bin(active: &mut ActiveAirSync, duration: f64, bin_end_at: f64, noi
     active.mouse_first_right_at = None;
 }
 
-struct TrimmedRecoil {
-    bins: Vec<RecoilBin>,
-    duration_secs: f64,
-    trimmed_tail_secs: f64,
-    trim_reason: RecoilTrimReason,
-    shot_confirmation_mode: RecoilShotConfirmationMode,
-    dry_fire: bool,
-}
-
-fn bin_count_for_duration(duration_secs: f64) -> usize {
-    ((duration_secs / RECOIL_BIN_SECS).floor() as usize).saturating_add(1)
-}
-
-fn truncate_bins(bins: &[RecoilBin], duration_secs: f64) -> Vec<RecoilBin> {
-    let count = bin_count_for_duration(duration_secs).min(bins.len().max(1));
-    let mut truncated = bins.iter().copied().take(count).collect::<Vec<_>>();
-    if truncated.is_empty() {
-        truncated.push(RecoilBin::default());
-    }
-    truncated
-}
-
-fn median_f64(values: &mut [f64]) -> f64 {
-    if values.is_empty() {
-        return 0.0;
-    }
-    values.sort_by(|a, b| a.total_cmp(b));
-    let mid = values.len() / 2;
-    if values.len() % 2 == 0 {
-        (values[mid - 1] + values[mid]) * 0.5
-    } else {
-        values[mid]
-    }
-}
-
-fn mad_f64(values: &[f64], median: f64) -> f64 {
-    let mut deviations: Vec<f64> = values.iter().map(|value| (value - median).abs()).collect();
-    median_f64(&mut deviations)
-}
-
-fn mean_direction(bins: &[RecoilBin]) -> Option<(f64, f64)> {
-    let dx: f64 = bins.iter().map(|bin| bin.dx).sum();
-    let dy: f64 = bins.iter().map(|bin| bin.dy).sum();
-    let mag = (dx * dx + dy * dy).sqrt();
-    if mag <= f64::EPSILON {
-        None
-    } else {
-        Some((dx / mag, dy / mag))
-    }
-}
-
-fn cosine_similarity(a: (f64, f64), b: (f64, f64)) -> f64 {
-    a.0 * b.0 + a.1 * b.1
-}
-
 fn last_overlapping_drop<'a>(
     drops: &'a [AmmoDropObservation],
     started_at: f64,
@@ -1371,220 +1299,6 @@ fn last_overlapping_drop<'a>(
         drop.interval_end_secs >= started_at
             && drop.interval_start_secs <= released_at + RECOIL_FINISH_DELAY_SECS
     })
-}
-
-fn nonzero_bins(bins: &[RecoilBin]) -> Vec<RecoilBin> {
-    bins.iter()
-        .copied()
-        .filter(|bin| bin.magnitude() > 1.0e-6)
-        .collect()
-}
-
-fn consecutive_quiet_secs(bins: &[RecoilBin], threshold: f64) -> f64 {
-    let mut longest = 0usize;
-    let mut current = 0usize;
-    for bin in bins {
-        if bin.magnitude() < threshold {
-            current += 1;
-            longest = longest.max(current);
-        } else {
-            current = 0;
-        }
-    }
-    longest as f64 * RECOIL_BIN_SECS
-}
-
-fn changepoint_cutoff(
-    bins: &[RecoilBin],
-    started_at: f64,
-    window_start: f64,
-    window_end: f64,
-) -> Option<f64> {
-    if window_end <= window_start + RECOIL_BIN_SECS {
-        return None;
-    }
-    let window_start_index =
-        ((window_start - started_at).max(0.0) / RECOIL_BIN_SECS).floor() as usize;
-    let window_end_index = bin_count_for_duration(window_end - started_at).min(bins.len());
-    if window_end_index <= window_start_index + 1 {
-        return None;
-    }
-    let body = &bins[..window_start_index.min(bins.len())];
-    let body_nonzero = nonzero_bins(body);
-    if body_nonzero.len() < 4 {
-        return None;
-    }
-    let Some(body_dir) = mean_direction(&body_nonzero) else {
-        return None;
-    };
-    let mut body_mags: Vec<f64> = body_nonzero.iter().map(|bin| bin.magnitude()).collect();
-    let body_median = median_f64(&mut body_mags).max(1.0);
-    let body_mad = mad_f64(
-        &body_nonzero
-            .iter()
-            .map(|bin| bin.magnitude())
-            .collect::<Vec<_>>(),
-        body_median,
-    )
-    .max(body_median * 0.25);
-    let speed_threshold = (body_median + 3.0 * body_mad).max(body_median * 2.0);
-    let search_start = window_start_index.max(window_end_index.saturating_sub(40));
-
-    let mut clip_at = None;
-    let mut suffix_dx = 0.0;
-    let mut suffix_dy = 0.0;
-    let mut suffix_mag = 0.0;
-    for index in (search_start..window_end_index).rev() {
-        let bin = bins[index];
-        suffix_dx += bin.dx;
-        suffix_dy += bin.dy;
-        suffix_mag += bin.magnitude();
-        let suffix_bins = &bins[index..window_end_index];
-        let Some(suffix_dir) = mean_direction(suffix_bins) else {
-            if clip_at.is_some() {
-                break;
-            }
-            continue;
-        };
-        let duration = (window_end_index - index) as f64 * RECOIL_BIN_SECS;
-        let suffix_speed =
-            (suffix_dx * suffix_dx + suffix_dy * suffix_dy).sqrt() / duration.max(RECOIL_BIN_SECS);
-        let direction_break = cosine_similarity(body_dir, suffix_dir) < RECOIL_CHANGEPOINT_COSINE;
-        let speed_break = suffix_speed > speed_threshold && suffix_mag > body_median * 4.0;
-        if direction_break && speed_break {
-            clip_at = Some(index);
-            continue;
-        }
-        if clip_at.is_some() {
-            break;
-        }
-    }
-    clip_at.and_then(|index| {
-        let cutoff = started_at + index as f64 * RECOIL_BIN_SECS;
-        (cutoff > started_at + RECOIL_BIN_SECS).then_some(cutoff)
-    })
-}
-
-fn basic_outlier_cutoff(bins: &[RecoilBin], started_at: f64, released_at: f64) -> Option<f64> {
-    let raw_duration = (released_at - started_at).max(RECOIL_BIN_SECS);
-    if bins.len() < RECOIL_BASIC_BODY_MIN_BINS + 3 {
-        return None;
-    }
-    let tail_secs = RECOIL_BASIC_TAIL_MAX_SECS
-        .min(raw_duration * 0.2)
-        .max(RECOIL_BIN_SECS * 8.0);
-    let tail_bins = bin_count_for_duration(tail_secs).min(bins.len() / 5).max(8);
-    if bins.len() <= tail_bins + RECOIL_BASIC_BODY_MIN_BINS {
-        return None;
-    }
-    let split = bins.len() - tail_bins;
-    let body = &bins[..split];
-    let tail = &bins[split..];
-    let body_nonzero = nonzero_bins(body);
-    if body_nonzero.len() < RECOIL_BASIC_BODY_MIN_BINS {
-        return None;
-    }
-    let mut body_mags: Vec<f64> = body_nonzero.iter().map(|bin| bin.magnitude()).collect();
-    let body_median = median_f64(&mut body_mags).max(1.0);
-    let body_mad = mad_f64(
-        &body_nonzero
-            .iter()
-            .map(|bin| bin.magnitude())
-            .collect::<Vec<_>>(),
-        body_median,
-    )
-    .max(body_median * 0.25);
-    let outlier_threshold = body_median + 4.0 * body_mad;
-    let tail_peak = tail.iter().map(|bin| bin.magnitude()).fold(0.0, f64::max);
-    let amplitude_outlier = tail_peak > outlier_threshold && tail_peak > body_median * 3.0;
-    if !amplitude_outlier {
-        return None;
-    }
-
-    let quiet_threshold = body_median * 0.3;
-    let silence = consecutive_quiet_secs(tail, quiet_threshold) >= 0.040;
-    let changepoint = match (
-        mean_direction(&body_nonzero),
-        mean_direction(&nonzero_bins(tail)),
-    ) {
-        (Some(body_dir), Some(tail_dir)) => cosine_similarity(body_dir, tail_dir) < 0.3,
-        _ => false,
-    };
-    if !(silence || changepoint) {
-        return None;
-    }
-
-    let burst_index = tail
-        .iter()
-        .position(|bin| bin.magnitude() > outlier_threshold)?;
-    Some(started_at + (split + burst_index) as f64 * RECOIL_BIN_SECS)
-}
-
-fn trim_recoil_segment(
-    bins: &[RecoilBin],
-    started_at: f64,
-    released_at: f64,
-    input_only: bool,
-    drops: &[AmmoDropObservation],
-) -> TrimmedRecoil {
-    let raw_duration = (released_at - started_at).max(RECOIL_BIN_SECS);
-    if !input_only {
-        let Some(last_drop) = last_overlapping_drop(drops, started_at, released_at) else {
-            return TrimmedRecoil {
-                bins: truncate_bins(bins, raw_duration),
-                duration_secs: raw_duration,
-                trimmed_tail_secs: 0.0,
-                trim_reason: RecoilTrimReason::None,
-                shot_confirmation_mode: RecoilShotConfirmationMode::None,
-                dry_fire: true,
-            };
-        };
-        let mut cutoff = released_at
-            .min(last_drop.interval_end_secs)
-            .max(started_at + RECOIL_BIN_SECS);
-        let mut reason = if cutoff + 1.0e-6 < released_at {
-            RecoilTrimReason::GsiTailBound
-        } else {
-            RecoilTrimReason::None
-        };
-        let window_start = last_drop.interval_start_secs.clamp(started_at, cutoff);
-        if let Some(change_cutoff) = changepoint_cutoff(bins, started_at, window_start, cutoff) {
-            if change_cutoff < cutoff {
-                cutoff = change_cutoff;
-                reason = RecoilTrimReason::GsiChangePoint;
-            }
-        }
-        let duration = cutoff - started_at;
-        return TrimmedRecoil {
-            bins: truncate_bins(bins, duration),
-            duration_secs: duration,
-            trimmed_tail_secs: (raw_duration - duration).max(0.0),
-            trim_reason: reason,
-            shot_confirmation_mode: RecoilShotConfirmationMode::GsiAmmoDrop,
-            dry_fire: false,
-        };
-    }
-
-    if let Some(cutoff) = basic_outlier_cutoff(bins, started_at, released_at) {
-        let duration = (cutoff - started_at).max(RECOIL_BIN_SECS);
-        return TrimmedRecoil {
-            bins: truncate_bins(bins, duration),
-            duration_secs: duration,
-            trimmed_tail_secs: (raw_duration - duration).max(0.0),
-            trim_reason: RecoilTrimReason::BasicOutlier,
-            shot_confirmation_mode: RecoilShotConfirmationMode::None,
-            dry_fire: false,
-        };
-    }
-
-    TrimmedRecoil {
-        bins: bins.to_vec(),
-        duration_secs: raw_duration,
-        trimmed_tail_secs: 0.0,
-        trim_reason: RecoilTrimReason::None,
-        shot_confirmation_mode: RecoilShotConfirmationMode::None,
-        dry_fire: false,
-    }
 }
 
 fn resample_recoil(bins: &[RecoilBin], duration_secs: f64) -> Vec<TracePoint> {
@@ -1603,7 +1317,19 @@ fn resample_recoil(bins: &[RecoilBin], duration_secs: f64) -> Vec<TracePoint> {
     (0..RECOIL_POINTS)
         .map(|index| {
             let t = index as f64 / (RECOIL_POINTS - 1) as f64;
-            let position = (t * duration_secs / RECOIL_BIN_SECS).clamp(0.0, bins.len() as f64);
+            let sample_at = t * duration_secs;
+            let last_bin_start = (bins.len() - 1) as f64 * RECOIL_BIN_SECS;
+            // The last bin may be only partly elapsed when fire is released. Its
+            // recorded displacement still belongs to this trace in full.
+            let position = if index == RECOIL_POINTS - 1 {
+                bins.len() as f64
+            } else if sample_at >= last_bin_start && duration_secs > last_bin_start {
+                let last_bin_duration = (duration_secs - last_bin_start).min(RECOIL_BIN_SECS);
+                (bins.len() - 1) as f64 + (sample_at - last_bin_start) / last_bin_duration
+            } else {
+                sample_at / RECOIL_BIN_SECS
+            }
+            .clamp(0.0, bins.len() as f64);
             let lower = position.floor() as usize;
             let upper = position.ceil() as usize;
             let alpha = position - lower as f64;
@@ -1618,61 +1344,19 @@ fn resample_recoil(bins: &[RecoilBin], duration_secs: f64) -> Vec<TracePoint> {
         .collect()
 }
 
-fn recoil_group_stats(samples: &[&RecoilTraceRecord]) -> (Vec<TracePoint>, f64, f64, f64) {
-    if samples.is_empty() {
-        return (Vec::new(), 0.0, 0.0, 0.0);
-    }
-    let point_count = samples
-        .iter()
-        .map(|sample| sample.points.len())
-        .min()
-        .unwrap_or(0);
-    if point_count == 0 {
-        return (Vec::new(), 0.0, 0.0, 0.0);
-    }
-    let average: Vec<TracePoint> = (0..point_count)
-        .map(|index| TracePoint {
-            t: samples[0].points[index].t,
-            x: samples
-                .iter()
-                .map(|sample| sample.points[index].x)
-                .sum::<f64>()
-                / samples.len() as f64,
-            y: samples
-                .iter()
-                .map(|sample| sample.points[index].y)
-                .sum::<f64>()
-                / samples.len() as f64,
+fn recoil_vertical_compensation<'a>(samples: impl Iterator<Item = &'a RecoilTraceRecord>) -> f64 {
+    let mut count = 0usize;
+    let sum = samples
+        .map(|sample| {
+            count += 1;
+            sample.total_y.abs()
         })
-        .collect();
-    let variance = samples
-        .iter()
-        .flat_map(|sample| {
-            average
-                .iter()
-                .zip(&sample.points)
-                .map(|(mean, point)| (point.x - mean.x).powi(2))
-        })
-        .sum::<f64>()
-        / (samples.len() * point_count) as f64;
-    let horizontal_dispersion = variance.sqrt();
-    let vertical_compensation = samples
-        .iter()
-        .map(|sample| sample.total_y.abs())
-        .sum::<f64>()
-        / samples.len() as f64;
-    let average_span = average
-        .last()
-        .map(|point| point.x.abs() + point.y.abs())
-        .unwrap_or(0.0)
-        .max(1.0);
-    let repeatability = (1.0 - horizontal_dispersion / average_span).clamp(0.0, 1.0);
-    (
-        average,
-        horizontal_dispersion,
-        vertical_compensation,
-        repeatability,
-    )
+        .sum::<f64>();
+    if count == 0 {
+        0.0
+    } else {
+        sum / count as f64
+    }
 }
 
 fn event_matches_binding(event: RawInputEvent, binding: &InputBinding) -> bool {
@@ -2172,7 +1856,7 @@ mod tests {
         }]);
         engine.tick(0.581, &start_context, 0);
         let trace = engine.recoil_snapshot().last_trace.unwrap();
-        assert!((trace.duration_ms - 300.0).abs() < 1.0);
+        assert!((trace.duration_ms - 500.0).abs() < 1.0);
         assert_eq!(
             trace.shot_confirmation_mode,
             RecoilShotConfirmationMode::GsiAmmoDrop
@@ -2277,7 +1961,7 @@ mod tests {
     }
 
     #[test]
-    fn recoil_average_uses_every_complete_trace_regardless_of_duration() {
+    fn recoil_vertical_compensation_uses_every_complete_trace() {
         let settings = CounterStrafingSettings::default();
         let engine = SharedInputAnalysis::new(&settings);
         let context = context();
@@ -2322,9 +2006,7 @@ mod tests {
 
         let snapshot = engine.recoil_snapshot();
         assert_eq!(snapshot.session_sample_count, 3);
-        let endpoint = snapshot.average_trace.last().copied().unwrap();
-        assert!((endpoint.x - 40.0).abs() < 0.001);
-        assert!((endpoint.y - 80.0).abs() < 0.001);
+        assert!((snapshot.vertical_compensation - 80.0).abs() < 0.001);
     }
 
     #[test]
@@ -2830,12 +2512,16 @@ mod tests {
         end: f64,
         dx: i32,
         dy: i32,
-    ) {
+    ) -> (i32, i32) {
         let mut time = start;
+        let mut total = (0, 0);
         while time <= end {
             move_mouse(engine, context, dx, dy, time);
+            total.0 += dx;
+            total.1 += dy;
             time += RECOIL_BIN_SECS;
         }
+        total
     }
 
     fn finish_recoil(
@@ -2845,6 +2531,92 @@ mod tests {
     ) {
         fire(engine, context, false, released_at);
         engine.tick(released_at + RECOIL_FINISH_DELAY_SECS + 0.001, context, 0);
+    }
+
+    fn assert_full_recoil_record(record: &RecoilTraceRecord, duration_ms: f64) {
+        assert!((record.duration_ms - duration_ms).abs() < 1.0e-6);
+        assert_eq!(record.duration_ms, record.raw_duration_ms);
+        assert_eq!(record.trimmed_tail_ms, 0.0);
+        assert_eq!(record.trim_reason, RecoilTrimReason::None);
+        let endpoint = record.points.last().unwrap();
+        assert_eq!((endpoint.x, endpoint.y), (record.total_x, record.total_y));
+    }
+
+    #[test]
+    fn recoil_freezes_on_release_while_delayed_gsi_still_confirms_shots() {
+        for input_only in [true, false] {
+            // Exercise both an exact bin boundary and a partially elapsed bin.
+            for released_at in [0.500, 0.501] {
+                let engine = SharedInputAnalysis::new(&CounterStrafingSettings::default());
+                engine.set_recoil_enabled(true);
+                let context = if input_only {
+                    context()
+                } else {
+                    enhanced_context()
+                };
+                fire(&engine, &context, true, 0.0);
+                move_mouse(&engine, &context, 12, 40, 0.1);
+                move_mouse(&engine, &context, 800, -120, released_at - 0.0001);
+                fire(&engine, &context, false, released_at);
+                let frozen = engine.recoil_snapshot().live_trace.unwrap();
+                assert_full_recoil_record(&frozen, released_at * 1000.0);
+                assert_eq!((frozen.total_x, frozen.total_y), (812.0, -80.0));
+
+                // This movement falls inside the release event's same 2 ms bin.
+                move_mouse(&engine, &context, -9000, 9000, released_at + 0.0002);
+                move_mouse(&engine, &context, 7000, 7000, released_at + 0.040);
+                engine.observe_ammo_drops(&[AmmoDropObservation {
+                    seq: 1,
+                    weapon_name: "weapon_ak47".into(),
+                    previous_ammo: 30,
+                    ammo: 27,
+                    interval_start_secs: released_at - 0.010,
+                    interval_end_secs: released_at + 0.060,
+                }]);
+                engine.tick(released_at + 0.070, &context, 0);
+                let pending = engine.recoil_snapshot();
+                assert!(pending.active);
+                assert!(pending.last_trace.is_none());
+                let waiting = pending.live_trace.unwrap();
+                engine.tick(released_at + RECOIL_FINISH_DELAY_SECS + 0.001, &context, 0);
+                let finished = engine.recoil_snapshot();
+                assert!(!finished.active);
+                let record = finished.last_trace.unwrap();
+                for trace in [&waiting, &record] {
+                    assert_full_recoil_record(trace, released_at * 1000.0);
+                    let coordinates = |trace: &RecoilTraceRecord| {
+                        trace
+                            .points
+                            .iter()
+                            .map(|point| (point.t, point.x, point.y))
+                            .collect::<Vec<_>>()
+                    };
+                    assert_eq!(coordinates(trace), coordinates(&frozen));
+                }
+
+                assert_eq!(
+                    record.shot_confirmation_mode,
+                    if input_only {
+                        RecoilShotConfirmationMode::None
+                    } else {
+                        RecoilShotConfirmationMode::GsiAmmoDrop
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn recoil_released_before_duration_limit_survives_the_gsi_wait() {
+        let engine = SharedInputAnalysis::new(&CounterStrafingSettings::default());
+        engine.set_recoil_enabled(true);
+        let context = context();
+        fire(&engine, &context, true, 0.0);
+        move_mouse(&engine, &context, 100, -200, 9.989);
+        finish_recoil(&engine, &context, 9.990);
+        let record = engine.recoil_snapshot().last_trace.unwrap();
+        assert_full_recoil_record(&record, 9990.0);
+        assert_eq!((record.total_x, record.total_y), (100.0, -200.0));
     }
 
     #[test]
@@ -2862,7 +2634,7 @@ mod tests {
     }
 
     #[test]
-    fn enhanced_mode_clips_to_last_ammo_drop_upper_bound() {
+    fn enhanced_mode_keeps_motion_after_last_ammo_drop() {
         let engine = SharedInputAnalysis::new(&CounterStrafingSettings::default());
         engine.set_recoil_enabled(true);
         let context = enhanced_context();
@@ -2876,16 +2648,15 @@ mod tests {
             interval_start_secs: 0.28,
             interval_end_secs: 0.32,
         }]);
-        spray(&engine, &context, 0.34, 0.52, 80, 20);
+        let tail = spray(&engine, &context, 0.34, 0.52, 80, 20);
         finish_recoil(&engine, &context, 0.52);
         let record = engine.recoil_snapshot().last_trace.unwrap();
         assert_eq!(
             record.shot_confirmation_mode,
             RecoilShotConfirmationMode::GsiAmmoDrop
         );
-        assert!(record.trimmed_tail_ms > 100.0);
-        assert!(record.total_x.abs() < 40.0);
-        assert_eq!(record.trim_reason, RecoilTrimReason::GsiTailBound);
+        assert_full_recoil_record(&record, 520.0);
+        assert_eq!(record.total_x, f64::from(tail.0));
     }
 
     #[test]
@@ -2915,14 +2686,14 @@ mod tests {
     }
 
     #[test]
-    fn enhanced_mode_clips_a_changepoint_inside_the_gsi_window() {
+    fn enhanced_mode_keeps_a_direction_change_inside_the_gsi_window() {
         let engine = SharedInputAnalysis::new(&CounterStrafingSettings::default());
         engine.set_recoil_enabled(true);
         let context = enhanced_context();
         fire(&engine, &context, true, 0.0);
         spray(&engine, &context, 0.0, 0.40, 0, -3);
         spray(&engine, &context, 0.40, 0.44, 0, -3);
-        spray(&engine, &context, 0.45, 0.50, 90, 0);
+        let tail = spray(&engine, &context, 0.45, 0.50, 90, 0);
         engine.observe_ammo_drops(&[AmmoDropObservation {
             seq: 8,
             weapon_name: "weapon_ak47".into(),
@@ -2937,27 +2708,23 @@ mod tests {
             record.shot_confirmation_mode,
             RecoilShotConfirmationMode::GsiAmmoDrop
         );
-        assert!(
-            record.trim_reason == RecoilTrimReason::GsiChangePoint
-                || record.trim_reason == RecoilTrimReason::GsiTailBound
-        );
-        assert!(record.total_x.abs() < 80.0);
+        assert_full_recoil_record(&record, 500.0);
+        assert_eq!(record.total_x, f64::from(tail.0));
     }
 
     #[test]
-    fn basic_mode_trims_a_high_confidence_tail_outlier() {
+    fn basic_mode_keeps_a_large_tail_flick() {
         let engine = SharedInputAnalysis::new(&CounterStrafingSettings::default());
         engine.set_recoil_enabled(true);
         let context = context();
         fire(&engine, &context, true, 0.0);
         spray(&engine, &context, 0.0, 0.36, 0, -3);
         spray(&engine, &context, 0.36, 0.42, 0, 0);
-        spray(&engine, &context, 0.43, 0.52, 70, 0);
+        let tail = spray(&engine, &context, 0.43, 0.52, 70, 0);
         finish_recoil(&engine, &context, 0.52);
         let record = engine.recoil_snapshot().last_trace.unwrap();
-        assert_eq!(record.trim_reason, RecoilTrimReason::BasicOutlier);
-        assert!(record.trimmed_tail_ms > 40.0);
-        assert!(record.total_x.abs() < 80.0);
+        assert_full_recoil_record(&record, 520.0);
+        assert_eq!(record.total_x, f64::from(tail.0));
     }
 
     #[test]
@@ -3056,7 +2823,7 @@ mod tests {
     }
 
     #[test]
-    fn enhanced_mode_keeps_last_drop_bound_after_reload_motion() {
+    fn enhanced_mode_keeps_reload_motion_until_release() {
         let engine = SharedInputAnalysis::new(&CounterStrafingSettings::default());
         engine.set_recoil_enabled(true);
         let context = enhanced_context();
@@ -3070,15 +2837,14 @@ mod tests {
             interval_start_secs: 0.26,
             interval_end_secs: 0.30,
         }]);
-        spray(&engine, &context, 0.32, 0.50, 40, 12);
+        let tail = spray(&engine, &context, 0.32, 0.50, 40, 12);
         finish_recoil(&engine, &context, 0.50);
         let record = engine.recoil_snapshot().last_trace.unwrap();
         assert_eq!(
             record.shot_confirmation_mode,
             RecoilShotConfirmationMode::GsiAmmoDrop
         );
-        assert_eq!(record.trim_reason, RecoilTrimReason::GsiTailBound);
-        assert!(record.trimmed_tail_ms > 100.0);
-        assert!(record.total_x.abs() < 50.0);
+        assert_full_recoil_record(&record, 500.0);
+        assert_eq!(record.total_x, f64::from(tail.0));
     }
 }

@@ -499,15 +499,9 @@ pub struct RecoilTraceSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_trace: Option<RecoilTraceRecord>,
     #[serde(default)]
-    pub average_trace: Vec<TracePoint>,
-    #[serde(default)]
     pub session_sample_count: usize,
     #[serde(default)]
-    pub horizontal_dispersion: f64,
-    #[serde(default)]
     pub vertical_compensation: f64,
-    #[serde(default)]
-    pub repeatability: f64,
     #[serde(default)]
     pub recent_traces: Vec<RecoilTraceRecord>,
 }
