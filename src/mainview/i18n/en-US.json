@@ -328,6 +328,12 @@
     "movingCrosshairMaxGap": "Full-speed gap (px)",
     "movingCrosshairLength": "Line length (px)",
     "movingCrosshairThickness": "Line thickness (px)",
-    "movingCrosshairHelp": "Start counter-strafe recording and pin the Game Bar widget with its center aligned to the screen center. Green means estimated speed is below the accurate threshold; amber means still moving. Walls, slopes, knockback, and air acceleration can make the estimate diverge."
+    "movingCrosshairHelp": "Start counter-strafe recording and pin the Game Bar widget. “Lock to screen center” calibrates the crosshair to the screen center (the widget need not be centered, but do not move it afterwards; lock again if you do). Colors mark accurate vs moving; disable dynamic for a fixed gap. Speed uses Source ground physics (friction, acceleration, weapon max speed) and is still an estimate; walls, slopes, knockback, and air movement diverge.",
+    "movingCrosshairDynamic": "Dynamic crosshair (expands with speed)",
+    "movingCrosshairAccurateColor": "Accurate color",
+    "movingCrosshairMovingColor": "Moving color",
+    "movingCrosshairLockCenter": "Lock to screen center",
+    "movingCrosshairLockCenterDone": "Locked to screen center",
+    "movingCrosshairLockCenterFail": "Widget position unavailable; open and pin the Game Bar widget first"
   }
 }

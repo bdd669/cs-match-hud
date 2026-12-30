@@ -933,6 +933,10 @@ fn run_due_consumer_tasks(
             let mut inner = runtime.inner.lock().unwrap();
             if inner.settings.moving_crosshair_enabled && inner.counter_strafing_listening {
                 let settings = inner.settings.clone();
+                let weapon_name = inner.gsi.active_weapon_name();
+                inner
+                    .moving_crosshair
+                    .set_max_speed_units(weapon_max_speed_units(weapon_name.as_deref()));
                 inner.moving_crosshair.advance(now, &settings);
                 let snapshot = build_moving_crosshair_snapshot(&inner);
                 if inner.last_moving_crosshair_snapshot.as_ref() != Some(&snapshot) {

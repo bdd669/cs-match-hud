@@ -548,6 +548,11 @@ export interface CounterStrafingSettings {
   movingCrosshairMaxGapPx: number;
   movingCrosshairLengthPx: number;
   movingCrosshairThicknessPx: number;
+  movingCrosshairDynamic: boolean;
+  movingCrosshairAccurateColor: string;
+  movingCrosshairMovingColor: string;
+  movingCrosshairOffsetXPx: number;
+  movingCrosshairOffsetYPx: number;
   gameBarWidget: CounterStrafingWidgetSettings;
   hudLayout: HudLayoutDocument;
 }
@@ -779,6 +784,11 @@ export function mergeCounterStrafingSettings(
     movingCrosshairMaxGapPx: Math.min(80, Math.max(4, loaded.movingCrosshairMaxGapPx ?? 28)),
     movingCrosshairLengthPx: Math.min(40, Math.max(2, loaded.movingCrosshairLengthPx ?? 10)),
     movingCrosshairThicknessPx: Math.min(8, Math.max(1, loaded.movingCrosshairThicknessPx ?? 2)),
+    movingCrosshairDynamic: loaded.movingCrosshairDynamic ?? true,
+    movingCrosshairAccurateColor: loaded.movingCrosshairAccurateColor ?? '#4ADE80',
+    movingCrosshairMovingColor: loaded.movingCrosshairMovingColor ?? '#FBBF24',
+    movingCrosshairOffsetXPx: Math.min(2000, Math.max(-2000, loaded.movingCrosshairOffsetXPx ?? 0)),
+    movingCrosshairOffsetYPx: Math.min(2000, Math.max(-2000, loaded.movingCrosshairOffsetYPx ?? 0)),
     gameBarWidget,
     hudLayout,
     keyMap: {
@@ -854,6 +864,11 @@ export const DEFAULT_COUNTER_STRAFING_SETTINGS: CounterStrafingSettings = {
   movingCrosshairMaxGapPx: 28,
   movingCrosshairLengthPx: 10,
   movingCrosshairThicknessPx: 2,
+  movingCrosshairDynamic: true,
+  movingCrosshairAccurateColor: '#4ADE80',
+  movingCrosshairMovingColor: '#FBBF24',
+  movingCrosshairOffsetXPx: 0,
+  movingCrosshairOffsetYPx: 0,
   gameBarWidget: {
     showAssessmentChart: true,
     showShootingChart: true,

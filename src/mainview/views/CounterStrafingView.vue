@@ -28,6 +28,7 @@ import SettingsCard from '../components/settings/SettingsCard.vue';
 import { useCounterStrafing } from '../composables/useCounterStrafing';
 import type { useGameBarWidget } from '../composables/useGameBarWidget';
 import type { BindingRole } from '@core/counter-strafing/types';
+import { getGameBarWidgetRuntime } from '@core/counter-strafing/native';
 
 const { t } = useI18n();
 
@@ -85,6 +86,24 @@ const {
   restartAsAdmin,
   toggleListening,
 } = cs;
+
+const crosshairLockMessage = ref('');
+
+async function lockCrosshairToScreenCenter() {
+  try {
+    const runtime = await getGameBarWidgetRuntime();
+    if (!runtime.width || !runtime.height) throw new Error('no widget');
+    const offsetX = window.screen.width / 2 - (runtime.x + runtime.width / 2);
+    const offsetY = window.screen.height / 2 - (runtime.y + runtime.height / 2);
+    await applySettings({
+      movingCrosshairOffsetXPx: Math.round(offsetX),
+      movingCrosshairOffsetYPx: Math.round(offsetY),
+    });
+    crosshairLockMessage.value = t('counter.movingCrosshairLockCenterDone');
+  } catch {
+    crosshairLockMessage.value = t('counter.movingCrosshairLockCenterFail');
+  }
+}
 
 const activeMeta = computed(() => navItems.value.find((item) => item.id === activeTab.value)!);
 
@@ -703,6 +722,28 @@ function applyUpcomingTabWidth() {
                       <span :class="switchTrackClass" aria-hidden="true" />
                     </span>
                   </label>
+                  <label class="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-border bg-surface px-3.5 py-3">
+                    <span class="text-[12px] font-medium text-fg-secondary">{{ t('counter.movingCrosshairDynamic') }}</span>
+                    <span class="relative inline-flex shrink-0 items-center">
+                      <input type="checkbox" class="peer sr-only" :checked="settings.movingCrosshairDynamic" :aria-label="t('counter.movingCrosshairDynamic')" @change="applySettings({ movingCrosshairDynamic: ($event.target as HTMLInputElement).checked })" />
+                      <span :class="switchTrackClass" aria-hidden="true" />
+                    </span>
+                  </label>
+                  <label class="flex items-center justify-between gap-3 rounded-lg border border-border bg-surface px-3.5 py-3">
+                    <span class="text-[12px] font-medium text-fg-secondary">{{ t('counter.movingCrosshairAccurateColor') }}</span>
+                    <input type="color" :value="settings.movingCrosshairAccurateColor" class="h-7 w-12 cursor-pointer rounded border border-border bg-surface" @input="applySettings({ movingCrosshairAccurateColor: ($event.target as HTMLInputElement).value })" />
+                  </label>
+                  <label class="flex items-center justify-between gap-3 rounded-lg border border-border bg-surface px-3.5 py-3">
+                    <span class="text-[12px] font-medium text-fg-secondary">{{ t('counter.movingCrosshairMovingColor') }}</span>
+                    <input type="color" :value="settings.movingCrosshairMovingColor" class="h-7 w-12 cursor-pointer rounded border border-border bg-surface" @input="applySettings({ movingCrosshairMovingColor: ($event.target as HTMLInputElement).value })" />
+                  </label>
+                </div>
+                <div class="flex flex-wrap items-center gap-3">
+                  <button type="button" class="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-border bg-surface px-3.5 py-2 text-[12px] font-medium text-fg-secondary transition-colors duration-200 hover:bg-elevated hover:text-fg" @click="lockCrosshairToScreenCenter">
+                    <Crosshair class="h-3.5 w-3.5" />
+                    {{ t('counter.movingCrosshairLockCenter') }}
+                  </button>
+                  <span v-if="crosshairLockMessage" class="text-[11px] text-fg-muted">{{ crosshairLockMessage }}</span>
                 </div>
                 <div class="grid gap-4 sm:grid-cols-2">
                   <label class="block space-y-1.5">

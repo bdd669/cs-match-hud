@@ -328,6 +328,12 @@
     "movingCrosshairMaxGap": "满速间隙 (px)",
     "movingCrosshairLength": "准星线长 (px)",
     "movingCrosshairThickness": "准星粗细 (px)",
-    "movingCrosshairHelp": "需开始急停记录并固定 Game Bar 小组件；把小组件中心对准屏幕中心。绿色表示估算速度已低于准确阈值，黄色表示仍在移动。撞墙、斜坡、击退、空中加速会让估算偏离。"
+    "movingCrosshairHelp": "需开始急停记录并固定 Game Bar 小组件。点“一键锁定屏幕中心”会自动校准准星到屏幕中心（小组件不用拖到正中，但别再移动它，移动后重新锁定）。绿色为可开火、黄色为移动中，颜色可改；关动态则准星间隙固定。地速按 Source 地面物理估算（摩擦+加速+武器满速），仍不是游戏真实地速，撞墙、斜坡、击退、空中会偏离。",
+    "movingCrosshairDynamic": "动态准星（随速度扩散）",
+    "movingCrosshairAccurateColor": "可开火颜色",
+    "movingCrosshairMovingColor": "移动中颜色",
+    "movingCrosshairLockCenter": "一键锁定屏幕中心",
+    "movingCrosshairLockCenterDone": "已锁定到屏幕中心",
+    "movingCrosshairLockCenterFail": "没拿到小组件位置，先打开并固定 Game Bar 小组件再点"
   }
 }

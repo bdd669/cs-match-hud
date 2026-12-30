@@ -9,7 +9,9 @@ use crate::counter_strafing::hud_layout::{
 };
 use crate::counter_strafing::input_analysis::SharedInputAnalysis;
 use crate::counter_strafing::ipc_server;
-use crate::counter_strafing::movement_crosshair::MovementCrosshairEstimator;
+use crate::counter_strafing::movement_crosshair::{
+    weapon_max_speed_units, MovementCrosshairEstimator,
+};
 use crate::counter_strafing::settings::{
     load_counter_strafing_settings, save_counter_strafing_settings,
     save_counter_strafing_settings_if_current,

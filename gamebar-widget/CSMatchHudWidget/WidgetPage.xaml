@@ -62,6 +62,16 @@
                                                 <TextBlock x:Name="StdDevText" Text="—" Style="{StaticResource HudStatValueStyle}"/>
                                             </Grid>
                                         </StackPanel>
+                                        <StackPanel x:Name="AssessmentSpeedStatGroup" Orientation="Horizontal" Margin="10,0,0,0" Visibility="Collapsed">
+                                            <Grid Margin="0,0,4,0">
+                                                <TextBlock x:Name="AssessmentSpeedLabelShadow" Text="地速" Style="{StaticResource HudStatLabelShadowStyle}"/>
+                                                <TextBlock x:Name="AssessmentSpeedLabel" Text="地速" Style="{StaticResource HudStatLabelStyle}"/>
+                                            </Grid>
+                                            <Grid>
+                                                <TextBlock x:Name="AssessmentSpeedTextShadow" Text="—" Style="{StaticResource HudStatValueShadowStyle}"/>
+                                                <TextBlock x:Name="AssessmentSpeedText" Text="—" Style="{StaticResource HudStatValueStyle}"/>
+                                            </Grid>
+                                        </StackPanel>
                                     </StackPanel>
                                     <Grid x:Name="AssessmentTendencyGroup" Grid.Column="1" VerticalAlignment="Bottom">
                                         <TextBlock x:Name="TendencyTextShadow" Text="—" Style="{StaticResource HudStatValueShadowStyle}"/>
@@ -255,7 +265,6 @@
             <Line x:Name="CrosshairTop" Stroke="#FF4ADE80" StrokeStartLineCap="Square" StrokeEndLineCap="Square"/>
             <Line x:Name="CrosshairBottom" Stroke="#FF4ADE80" StrokeStartLineCap="Square" StrokeEndLineCap="Square"/>
             <Ellipse x:Name="CrosshairDot" Width="3" Height="3" Fill="#FF4ADE80"/>
-            <TextBlock x:Name="CrosshairSpeedText" Width="140" TextAlignment="Center" FontSize="12" FontWeight="SemiBold" Foreground="#FFF8FAFC"/>
         </Canvas>
 
         <Border x:Name="StatusOverlay" Background="Transparent" Visibility="Visible">

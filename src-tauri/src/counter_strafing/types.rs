@@ -964,6 +964,16 @@ pub struct MovingCrosshairSnapshot {
     pub length_px: f64,
     #[serde(default = "default_moving_crosshair_thickness_px")]
     pub thickness_px: f64,
+    #[serde(default = "default_true")]
+    pub dynamic: bool,
+    #[serde(default = "default_moving_crosshair_accurate_color")]
+    pub accurate_color: String,
+    #[serde(default = "default_moving_crosshair_moving_color")]
+    pub moving_color: String,
+    #[serde(default)]
+    pub offset_x_px: f64,
+    #[serde(default)]
+    pub offset_y_px: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1241,6 +1251,16 @@ pub struct CounterStrafingSettings {
     pub moving_crosshair_length_px: f64,
     #[serde(default = "default_moving_crosshair_thickness_px")]
     pub moving_crosshair_thickness_px: f64,
+    #[serde(default = "default_true")]
+    pub moving_crosshair_dynamic: bool,
+    #[serde(default = "default_moving_crosshair_accurate_color")]
+    pub moving_crosshair_accurate_color: String,
+    #[serde(default = "default_moving_crosshair_moving_color")]
+    pub moving_crosshair_moving_color: String,
+    #[serde(default)]
+    pub moving_crosshair_offset_x_px: f64,
+    #[serde(default)]
+    pub moving_crosshair_offset_y_px: f64,
     #[serde(default)]
     pub game_bar_widget: CounterStrafingWidgetSettings,
     #[serde(default, skip_serializing)]
@@ -1620,6 +1640,12 @@ fn default_moving_crosshair_max_gap_px() -> f64 {
 fn default_moving_crosshair_length_px() -> f64 {
     10.0
 }
+fn default_moving_crosshair_accurate_color() -> String {
+    "#4ADE80".to_string()
+}
+fn default_moving_crosshair_moving_color() -> String {
+    "#FBBF24".to_string()
+}
 fn default_moving_crosshair_thickness_px() -> f64 {
     2.0
 }
@@ -1818,6 +1844,11 @@ impl Default for CounterStrafingSettings {
             moving_crosshair_max_gap_px: default_moving_crosshair_max_gap_px(),
             moving_crosshair_length_px: default_moving_crosshair_length_px(),
             moving_crosshair_thickness_px: default_moving_crosshair_thickness_px(),
+            moving_crosshair_dynamic: true,
+            moving_crosshair_accurate_color: default_moving_crosshair_accurate_color(),
+            moving_crosshair_moving_color: default_moving_crosshair_moving_color(),
+            moving_crosshair_offset_x_px: 0.0,
+            moving_crosshair_offset_y_px: 0.0,
             game_bar_widget: CounterStrafingWidgetSettings::default(),
             hud_layout: HudLayoutDocument::default(),
         }

@@ -783,7 +783,6 @@ namespace CSMatchHudWidget
             ResetExtendedVisuals();
             _movingCrosshairState = null;
             MovingCrosshairOverlay.Visibility = Visibility.Collapsed;
-            DesignCanvas.Visibility = Visibility.Visible;
             HideComboImmediate();
             _lastLayoutFingerprint = default(LayoutFingerprint);
         }
@@ -839,8 +838,7 @@ namespace CSMatchHudWidget
             {
                 _movingCrosshairState = null;
                 MovingCrosshairOverlay.Visibility = Visibility.Collapsed;
-                DesignCanvas.Visibility = Visibility.Visible;
-            }
+                }
             ApplyInputAnalysis(root, false);
 
             var fingerprint = BuildChartFingerprint(root);
@@ -891,8 +889,7 @@ namespace CSMatchHudWidget
                 || !JsonHelpers.GetBool(state, "listening"))
             {
                 MovingCrosshairOverlay.Visibility = Visibility.Collapsed;
-                DesignCanvas.Visibility = Visibility.Visible;
-                return;
+                    return;
             }
 
             var width = WidgetRoot.ActualWidth;
@@ -907,13 +904,14 @@ namespace CSMatchHudWidget
             var maxGap = Math.Max(baseGap, Math.Min(80, JsonHelpers.GetNumber(state, "maxGapPx", 28)));
             var length = Math.Max(2, Math.Min(40, JsonHelpers.GetNumber(state, "lengthPx", 10)));
             var thickness = Math.Max(1, Math.Min(8, JsonHelpers.GetNumber(state, "thicknessPx", 2)));
-            var gap = baseGap + (maxGap - baseGap) * speedRatio;
-            var centerX = width / 2;
-            var centerY = height / 2;
+            var dynamic = JsonHelpers.GetBool(state, "dynamic", true);
+            var gap = dynamic ? baseGap + (maxGap - baseGap) * speedRatio : baseGap;
+            var centerX = width / 2 + JsonHelpers.GetNumber(state, "offsetXPx");
+            var centerY = height / 2 + JsonHelpers.GetNumber(state, "offsetYPx");
             var accurate = JsonHelpers.GetBool(state, "accurate", true);
-            var brush = new SolidColorBrush(accurate
-                ? Color.FromArgb(0xFF, 0x4A, 0xDE, 0x80)
-                : Color.FromArgb(0xFF, 0xFB, 0xBF, 0x24));
+            var brush = ParseCrosshairBrush(
+                JsonHelpers.GetString(state, accurate ? "accurateColor" : "movingColor"),
+                accurate);
 
             SetCrosshairLine(CrosshairLeftShadow, centerX - gap - length, centerY, centerX - gap, centerY, thickness + 2, null);
             SetCrosshairLine(CrosshairRightShadow, centerX + gap, centerY, centerX + gap + length, centerY, thickness + 2, null);
@@ -929,19 +927,45 @@ namespace CSMatchHudWidget
             Canvas.SetTop(CrosshairDot, centerY - CrosshairDot.Height / 2);
 
             var showSpeed = JsonHelpers.GetBool(state, "showSpeed", true);
-            CrosshairSpeedText.Visibility = showSpeed ? Visibility.Visible : Visibility.Collapsed;
+            AssessmentSpeedStatGroup.Visibility = showSpeed ? Visibility.Visible : Visibility.Collapsed;
             if (showSpeed)
             {
                 var estimated = JsonHelpers.GetNumber(state, "estimatedSpeedUnits");
                 var threshold = JsonHelpers.GetNumber(state, "accuracyThresholdUnits");
-                CrosshairSpeedText.Text = $"≈{estimated:F0} u/s · ≤{threshold:F0}";
-                CrosshairSpeedText.Foreground = brush;
-                Canvas.SetLeft(CrosshairSpeedText, centerX - CrosshairSpeedText.Width / 2);
-                Canvas.SetTop(CrosshairSpeedText, centerY + gap + length + 6);
+                var speedText = $"≈{estimated:F0} u/s · ≤{threshold:F0}";
+                AssessmentSpeedText.Text = speedText;
+                AssessmentSpeedTextShadow.Text = speedText;
+                AssessmentSpeedText.Foreground = brush;
             }
 
-            DesignCanvas.Visibility = Visibility.Collapsed;
             MovingCrosshairOverlay.Visibility = Visibility.Visible;
+        }
+
+        private static SolidColorBrush ParseCrosshairBrush(string hex, bool accurate)
+        {
+            try
+            {
+                var value = (hex ?? string.Empty).Trim().TrimStart('#');
+                if (value.Length == 6)
+                {
+                    value = "FF" + value;
+                }
+                if (value.Length == 8)
+                {
+                    var a = Convert.ToByte(value.Substring(0, 2), 16);
+                    var r = Convert.ToByte(value.Substring(2, 2), 16);
+                    var g = Convert.ToByte(value.Substring(4, 2), 16);
+                    var b = Convert.ToByte(value.Substring(6, 2), 16);
+                    return new SolidColorBrush(Color.FromArgb(a, r, g, b));
+                }
+            }
+            catch
+            {
+                // Fall through to defaults.
+            }
+            return new SolidColorBrush(accurate
+                ? Color.FromArgb(0xFF, 0x4A, 0xDE, 0x80)
+                : Color.FromArgb(0xFF, 0xFB, 0xBF, 0x24));
         }
 
         private static void SetCrosshairLine(
@@ -1543,6 +1567,7 @@ namespace CSMatchHudWidget
         private void ApplyLocale()
         {
             AssessmentAvgLabel.Text = AssessmentAvgLabelShadow.Text = L("平均", "Average");
+            AssessmentSpeedLabel.Text = AssessmentSpeedLabelShadow.Text = L("地速", "Speed");
             AssessmentSuccessLabel.Text = AssessmentSuccessLabelShadow.Text = L("优秀率", "Good rate");
             AssessmentStdDevLabel.Text = AssessmentStdDevLabelShadow.Text = L("标准差", "Std. dev.");
             ShootingErrorLabel.Text = ShootingErrorLabelShadow.Text = L("误差", "Error");
