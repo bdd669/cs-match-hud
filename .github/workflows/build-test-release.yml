@@ -29,8 +29,8 @@ jobs:
       - name: Set test version
         shell: pwsh
         run: |
-          node scripts/version.mjs set 1.0.1
-          node scripts/widget-version.mjs set 1.0.1
+          node scripts/version.mjs set 1.0.2
+          node scripts/widget-version.mjs set 1.0.2
 
       - name: Build main app
         shell: pwsh
@@ -51,25 +51,25 @@ jobs:
           Copy-Item release/cs-match-hud.exe bundle/
           Copy-Item release/gamebar-widget/*.zip bundle/
           Copy-Item TESTING.md bundle/
-          Compress-Archive -Path bundle/* -DestinationPath cs-match-hud-test-1.0.1.zip -Force
-          $hash = (Get-FileHash cs-match-hud-test-1.0.1.zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  cs-match-hud-test-1.0.1.zip" | Out-File -Encoding ascii cs-match-hud-test-1.0.1.zip.sha256.txt
-          Get-ChildItem bundle, cs-match-hud-test-1.0.1.zip | Format-Table Name, Length
+          Compress-Archive -Path bundle/* -DestinationPath cs-match-hud-test-1.0.2.zip -Force
+          $hash = (Get-FileHash cs-match-hud-test-1.0.2.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  cs-match-hud-test-1.0.2.zip" | Out-File -Encoding ascii cs-match-hud-test-1.0.2.zip.sha256.txt
+          Get-ChildItem bundle, cs-match-hud-test-1.0.2.zip | Format-Table Name, Length
 
       - uses: actions/upload-artifact@v4
         with:
-          name: cs-match-hud-test-1.0.1
+          name: cs-match-hud-test-1.0.2
           path: |
-            cs-match-hud-test-1.0.1.zip
-            cs-match-hud-test-1.0.1.zip.sha256.txt
+            cs-match-hud-test-1.0.2.zip
+            cs-match-hud-test-1.0.2.zip.sha256.txt
 
       - name: Publish prerelease
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.1-test
-          name: v1.0.1-test（调参导出 + 移动准星）
+          tag_name: v1.0.2-test
+          name: v1.0.2-test（调参导出 + 移动准星）
           prerelease: true
           body_path: TESTING.md
           files: |
-            cs-match-hud-test-1.0.1.zip
-            cs-match-hud-test-1.0.1.zip.sha256.txt
+            cs-match-hud-test-1.0.2.zip
+            cs-match-hud-test-1.0.2.zip.sha256.txt
