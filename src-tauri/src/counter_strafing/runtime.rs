@@ -9,6 +9,7 @@ use crate::counter_strafing::hud_layout::{
 };
 use crate::counter_strafing::input_analysis::SharedInputAnalysis;
 use crate::counter_strafing::ipc_server;
+use crate::counter_strafing::movement_crosshair::MovementCrosshairEstimator;
 use crate::counter_strafing::settings::{
     load_counter_strafing_settings, save_counter_strafing_settings,
     save_counter_strafing_settings_if_current,
@@ -20,8 +21,8 @@ use crate::counter_strafing::types::{
     AirStrafeSyncRecord, AirStrafeSyncSnapshot, BindingRole, CounterStrafingAssessmentRecord,
     CounterStrafingAssessmentSnapshot, CounterStrafingSessionDataSnapshot, CounterStrafingSettings,
     CounterStrafingSnapshot, GameBarIpcSnapshot, GameBarWidgetLayout, GsiStatus, HudAnchor,
-    HudLayoutMode, InputBinding, InputEvent, InputSource, RawInputDiagnostics, RawInputEvent,
-    RawInputKind, RecoilTraceRecord, RecoilTraceSnapshot, SampleContextMode, ShootingErrorRecord,
+    HudLayoutMode, InputBinding, InputEvent, InputSource, MovingCrosshairSnapshot,
+    RawInputDiagnostics, RawInputEvent, RawInputKind, RecoilTraceRecord, RecoilTraceSnapshot, SampleContextMode, ShootingErrorRecord,
     ShootingHudIpcSnapshot, WidgetRuntimeSnapshot,
 };
 use crate::counter_strafing::win_input::{self, InputListener, ScreenRect};
@@ -53,6 +54,7 @@ const INPUT_EVENT_BATCH_WINDOW: Duration = Duration::from_millis(1);
 const INPUT_ANALYSIS_TICK_INTERVAL: Duration = Duration::from_millis(8);
 const INPUT_ANALYSIS_CONTEXT_REFRESH: Duration = Duration::from_millis(50);
 const COUNTER_MAINTENANCE_INTERVAL: Duration = Duration::from_millis(50);
+const MOVING_CROSSHAIR_INTERVAL: Duration = Duration::from_millis(16);
 const GSI_CONFIRM_DELAY: Duration = Duration::from_millis(80);
 const REALTIME_RECORD_TAIL: usize = 64;
 const REALTIME_RECOIL_TRACE_TAIL: usize = 8;
@@ -227,6 +229,8 @@ struct RuntimeInner {
     assessment_hud_visible: bool,
     settings: CounterStrafingSettings,
     engine: Option<CounterStrafingEngine>,
+    moving_crosshair: MovementCrosshairEstimator,
+    last_moving_crosshair_snapshot: Option<MovingCrosshairSnapshot>,
     assessment_engine: Option<CounterStrafingAssessmentEngine>,
     input_analysis: Option<SharedInputAnalysis>,
     collector_control: Option<Arc<CollectorControl>>,
@@ -650,6 +654,7 @@ impl CounterStrafingRuntime {
             set_runtime_module_listening(&mut inner, module, true);
             let control = Arc::new(CollectorControl::new(
                 inner.counter_strafing_listening,
+                settings.moving_crosshair_enabled,
                 inner.recoil_trace_listening,
                 inner.air_strafe_sync_listening,
                 inner.input_analysis.as_ref().unwrap().clone(),
@@ -1130,6 +1135,15 @@ impl CounterStrafingRuntime {
             }
             if let Some(engine) = inner.input_analysis.as_ref() {
                 engine.update_settings(&settings);
+            }
+            if let Some(control) = inner.collector_control.as_ref() {
+                control
+                    .moving_crosshair_enabled
+                    .store(settings.moving_crosshair_enabled, Ordering::Release);
+            }
+            if !settings.moving_crosshair_enabled {
+                inner.moving_crosshair.reset(win_input::qpc_secs());
+                inner.last_moving_crosshair_snapshot = None;
             }
             inner.hud_visible = inner.counter_strafing_listening
                 && desktop_layout_visible(&active_hud_layout, "shooting-error");
@@ -1937,6 +1951,12 @@ impl CounterStrafingRuntime {
             if let Some(engine) = inner.input_analysis.as_ref() {
                 engine.update_settings(&defaults);
             }
+            if let Some(control) = inner.collector_control.as_ref() {
+                control
+                    .moving_crosshair_enabled
+                    .store(false, Ordering::Release);
+            }
+            inner.last_moving_crosshair_snapshot = None;
             build_snapshot(&inner)
         };
 
@@ -2358,6 +2378,38 @@ pub fn clear_counter_strafing_assessment_records(
     state.clear_assessment_records(&app)
 }
 
+const MAX_TUNING_EXPORT_BYTES: usize = 5 * 1024 * 1024;
+
+fn validate_tuning_export_path(path: &std::path::Path) -> Result<(), String> {
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if extension != "csv" && extension != "json" {
+        return Err("调参样本只能导出为 CSV 或 JSON 文件".to_string());
+    }
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.is_dir() {
+            return Err("导出目录不存在".to_string());
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn export_counter_strafing_tuning_samples(
+    path: String,
+    content: String,
+) -> Result<(), String> {
+    if content.len() > MAX_TUNING_EXPORT_BYTES {
+        return Err("导出内容过大，已取消写入".to_string());
+    }
+    let path = std::path::PathBuf::from(path);
+    validate_tuning_export_path(&path)?;
+    std::fs::write(&path, content).map_err(|error| format!("导出调参样本失败: {error}"))
+}
+
 #[tauri::command]
 pub async fn show_counter_strafing_assessment_hud(
     app: AppHandle,
@@ -2541,6 +2593,7 @@ mod tests {
             true,
             false,
             false,
+            false,
             analysis,
             inner.gsi.clone(),
         )));
@@ -2583,6 +2636,7 @@ mod tests {
         let analysis = SharedInputAnalysis::new(&inner.settings);
         inner.collector_control = Some(Arc::new(CollectorControl::new(
             false,
+            false,
             true,
             false,
             analysis,
@@ -2598,6 +2652,7 @@ mod tests {
         let analysis = SharedInputAnalysis::new(&inner.settings);
         inner.input_analysis = Some(analysis.clone());
         inner.collector_control = Some(Arc::new(CollectorControl::new(
+            false,
             false,
             false,
             false,

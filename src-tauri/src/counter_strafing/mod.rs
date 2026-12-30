@@ -6,6 +6,7 @@ mod hud_window;
 mod input_analysis;
 mod ipc_port_discovery;
 mod ipc_server;
+mod movement_crosshair;
 pub mod runtime;
 mod settings;
 mod thread_join;

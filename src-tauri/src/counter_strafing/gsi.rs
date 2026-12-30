@@ -162,6 +162,19 @@ impl GsiInputReader {
         status
     }
 
+    pub fn active_weapon_name(&self) -> Option<String> {
+        self.shared.lock().ok().and_then(|shared| {
+            if !is_fresh(shared.last_received) {
+                return None;
+            }
+            shared
+                .context
+                .as_ref()
+                .and_then(|context| context.weapon.as_ref())
+                .and_then(|weapon| weapon.name.clone())
+        })
+    }
+
     pub fn decision(&self, shooting: bool) -> GsiDecision {
         if !self.filter_enabled.load(Ordering::Acquire) {
             return GsiDecision::basic();

@@ -2,7 +2,7 @@ use crate::counter_strafing::ipc_port_discovery;
 use crate::counter_strafing::thread_join::join_with_timeout;
 use crate::counter_strafing::types::{
     CounterStrafingAssessmentRecord, GameBarIpcSnapshot, GameBarWidgetLayout, HudLayoutMode,
-    HudModulePlacement, ShootingErrorRecord, WidgetRuntimeSnapshot,
+    HudModulePlacement, MovingCrosshairSnapshot, ShootingErrorRecord, WidgetRuntimeSnapshot,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -300,11 +300,31 @@ impl IpcStreamQueue {
         }
     }
 
+    pub fn push_moving_crosshair(&self, state: &MovingCrosshairSnapshot) {
+        if let Ok(json) = serde_json::to_string(&IpcStreamLine::MovingCrosshair {
+            state: state.clone(),
+        }) {
+            self.push_coalesced_line(format!("{json}\n"), "\"type\":\"movingCrosshair\"");
+        }
+    }
+
     pub fn push_layout(&self, layout: &GameBarWidgetLayout) {
         if let Ok(json) = serde_json::to_string(&IpcStreamLine::Layout {
             layout: layout.clone(),
         }) {
             self.push_line(format!("{json}\n"));
+        }
+    }
+
+    fn push_coalesced_line(&self, line: String, marker: &str) {
+        if let Ok(mut guard) = self.inner.lock() {
+            if guard.back().is_some_and(|last| last.contains(marker)) {
+                guard.pop_back();
+            }
+            if guard.len() >= IPC_STREAM_QUEUE_LIMIT {
+                guard.pop_front();
+            }
+            guard.push_back(line);
         }
     }
 
@@ -342,6 +362,9 @@ enum IpcStreamLine {
     },
     Layout {
         layout: GameBarWidgetLayout,
+    },
+    MovingCrosshair {
+        state: MovingCrosshairSnapshot,
     },
 }
 
@@ -991,6 +1014,24 @@ fn snapshot_revision(snapshot: &GameBarIpcSnapshot) -> u64 {
         hash = fold_u64(hash, air_sync.revision);
         hash = fold_u64(hash, air_sync.dropped_input_events);
     }
+    if let Some(crosshair) = &snapshot.moving_crosshair {
+        hash = fold_u64(hash, crosshair.enabled as u8 as u64);
+        hash = fold_u64(hash, crosshair.listening as u8 as u64);
+        hash = fold_u64(hash, crosshair.speed_ratio.to_bits());
+        hash = fold_u64(hash, crosshair.estimated_speed_units.to_bits());
+        hash = fold_u64(hash, crosshair.weapon_max_speed_units.to_bits());
+        hash = fold_u64(hash, crosshair.accurate as u8 as u64);
+        hash = fold_u64(hash, crosshair.show_speed as u8 as u64);
+        hash = fold_u64(hash, crosshair.base_gap_px.to_bits());
+        hash = fold_u64(hash, crosshair.max_gap_px.to_bits());
+        hash = fold_u64(hash, crosshair.length_px.to_bits());
+        hash = fold_u64(hash, crosshair.thickness_px.to_bits());
+        if let Some(weapon) = &crosshair.weapon_name {
+            for byte in weapon.as_bytes() {
+                hash = fold_u64(hash, *byte as u64);
+            }
+        }
+    }
     let layout = &snapshot.layout;
     hash = fold_u64(hash, layout.mode as u8 as u64);
     hash = fold_u64(hash, layout.canvas_width.to_bits());
@@ -1153,6 +1194,7 @@ mod tests {
             shooting: None,
             recoil_trace: None,
             air_strafe_sync: None,
+            moving_crosshair: None,
             layout: Default::default(),
         };
         let body = serde_json::to_string(&snapshot).unwrap();
@@ -1170,6 +1212,7 @@ mod tests {
             shooting: None,
             recoil_trace: None,
             air_strafe_sync: None,
+            moving_crosshair: None,
             layout: Default::default(),
         };
         let base = snapshot_revision(&snapshot);
@@ -1186,6 +1229,7 @@ mod tests {
                 is_perfect: false,
                 is_success: false,
                 timestamp_ms: 42,
+                from_key_hold_ms: None,
                 context_mode: Default::default(),
             });
         assert_ne!(base, snapshot_revision(&snapshot));
@@ -1200,6 +1244,7 @@ mod tests {
             shooting: None,
             recoil_trace: None,
             air_strafe_sync: None,
+            moving_crosshair: None,
             layout: Default::default(),
         };
         let base = snapshot_revision(&snapshot);
@@ -1262,6 +1307,7 @@ mod tests {
             is_perfect: false,
             is_success: false,
             timestamp_ms: 200,
+            from_key_hold_ms: None,
             context_mode: Default::default(),
         });
 

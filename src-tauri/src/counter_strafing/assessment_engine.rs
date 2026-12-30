@@ -68,7 +68,7 @@ fn role_to_movement(role: BindingRole) -> Option<MovementKey> {
 #[derive(Debug, Clone, Copy, Default)]
 struct KeyState {
     pressed: bool,
-    press_time: f64,
+    press_time: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -76,6 +76,7 @@ struct AxisState {
     waiting: bool,
     released_key: Option<MovementKey>,
     release_time: f64,
+    released_hold_ms: Option<f64>,
 }
 
 pub struct CounterStrafingAssessmentEngine {
@@ -145,9 +146,14 @@ impl CounterStrafingAssessmentEngine {
         let opposite = key.opposite();
         let opp_idx = opposite.index();
 
+        let from_key_hold_ms = self.key_states[idx]
+            .press_time
+            .map(|press_time| ((time - press_time).max(0.0) * 1000.0 * 10.0).round() / 10.0);
+
         if self.key_states[opp_idx].pressed {
-            let diff_secs = self.key_states[opp_idx].press_time - time;
-            return self.try_record(key, opposite, diff_secs, time);
+            let opposite_press_time = self.key_states[opp_idx].press_time.unwrap_or(time);
+            let diff_secs = opposite_press_time - time;
+            return self.try_record(key, opposite, diff_secs, time, from_key_hold_ms);
         }
 
         let axis_idx = axis_index(key.axis());
@@ -155,6 +161,7 @@ impl CounterStrafingAssessmentEngine {
             waiting: true,
             released_key: Some(key),
             release_time: time,
+            released_hold_ms: from_key_hold_ms,
         };
         None
     }
@@ -166,7 +173,7 @@ impl CounterStrafingAssessmentEngine {
     ) -> Option<CounterStrafingAssessmentRecord> {
         let idx = key.index();
         self.key_states[idx].pressed = true;
-        self.key_states[idx].press_time = time;
+        self.key_states[idx].press_time = Some(time);
 
         let axis = key.axis();
         let axis_idx = axis_index(axis);
@@ -176,8 +183,9 @@ impl CounterStrafingAssessmentEngine {
             if let Some(released) = axis_state.released_key {
                 if released.opposite() == key {
                     let diff_secs = time - axis_state.release_time;
+                    let from_key_hold_ms = axis_state.released_hold_ms;
                     self.axis_states[axis_idx] = AxisState::default();
-                    return self.try_record(released, key, diff_secs, time);
+                    return self.try_record(released, key, diff_secs, time, from_key_hold_ms);
                 }
             }
         }
@@ -190,6 +198,7 @@ impl CounterStrafingAssessmentEngine {
         to: MovementKey,
         diff_secs: f64,
         time: f64,
+        from_key_hold_ms: Option<f64>,
     ) -> Option<CounterStrafingAssessmentRecord> {
         if !self.axis_enabled(from.axis()) {
             return None;
@@ -239,6 +248,7 @@ impl CounterStrafingAssessmentEngine {
             is_perfect,
             is_success,
             timestamp_ms: (time * 1000.0) as u64,
+            from_key_hold_ms,
             context_mode: SampleContextMode::Basic,
         };
 
@@ -380,6 +390,7 @@ mod tests {
         assert!(r.is_none());
         let r = e.handle_movement(BindingRole::Right, true, 0.115).unwrap();
         assert!(r.diff_ms > 0.0);
+        assert_eq!(r.from_key_hold_ms, Some(100.0));
         assert_eq!(r.timing, AssessmentTiming::Late);
     }
 
@@ -390,6 +401,7 @@ mod tests {
         e.handle_movement(BindingRole::Right, true, 0.1);
         let r = e.handle_movement(BindingRole::Left, false, 0.115).unwrap();
         assert!(r.diff_ms < 0.0);
+        assert_eq!(r.from_key_hold_ms, Some(115.0));
         assert_eq!(r.timing, AssessmentTiming::Early);
     }
 

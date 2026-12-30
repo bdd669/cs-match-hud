@@ -10,6 +10,7 @@ struct ConsumerShared {
 
 struct CollectorControl {
     counter_strafing_enabled: AtomicBool,
+    moving_crosshair_enabled: AtomicBool,
     recoil_enabled: AtomicBool,
     air_sync_enabled: AtomicBool,
     binding_capture_active: AtomicBool,
@@ -20,6 +21,7 @@ struct CollectorControl {
 impl CollectorControl {
     fn new(
         counter_strafing_enabled: bool,
+        moving_crosshair_enabled: bool,
         recoil_enabled: bool,
         air_sync_enabled: bool,
         analysis: SharedInputAnalysis,
@@ -27,6 +29,7 @@ impl CollectorControl {
     ) -> Self {
         Self {
             counter_strafing_enabled: AtomicBool::new(counter_strafing_enabled),
+            moving_crosshair_enabled: AtomicBool::new(moving_crosshair_enabled),
             recoil_enabled: AtomicBool::new(recoil_enabled),
             air_sync_enabled: AtomicBool::new(air_sync_enabled),
             binding_capture_active: AtomicBool::new(false),
@@ -146,6 +149,36 @@ fn process_single_event_locked(
         }
     }
 
+    if let Some(role) = role {
+        if matches!(
+            role,
+            BindingRole::Left
+                | BindingRole::Right
+                | BindingRole::Forward
+                | BindingRole::Back
+                | BindingRole::Crouch
+        ) {
+            let settings = inner.settings.clone();
+            inner
+                .moving_crosshair
+                .handle_role(role, event.is_down, event.time_secs, &settings);
+        }
+    } else if let InputSource::Keyboard(vk) = event.source {
+        // Shift 是 CS2 默认静步键；键位表没有单独的 Walk 角色。
+        if matches!(vk, 0x10 | 0xA0 | 0xA1) {
+            let decision = inner.gsi.decision(false);
+            sync_context_mode(inner, decision.mode, event.time_secs);
+            if !decision.allowed {
+                reset_input_context(inner, event.time_secs);
+                return (None, None);
+            }
+            let settings = inner.settings.clone();
+            inner
+                .moving_crosshair
+                .set_walking(event.is_down, event.time_secs, &settings);
+        }
+    }
+
     let mut assessment_record = None;
     if let Some(role) = role {
         if matches!(
@@ -193,6 +226,7 @@ fn reset_input_context(inner: &mut RuntimeInner, time: f64) {
     if let Some(engine) = inner.assessment_engine.as_mut() {
         engine.reset_input_state();
     }
+    inner.moving_crosshair.reset(time);
 }
 
 fn sync_input_analysis_context(inner: &RuntimeInner) {
@@ -539,6 +573,7 @@ fn consumer_loop(
     let mut next_counter_maintenance = Instant::now();
     let mut next_counter_due = None;
     let mut next_periodic_emit = Instant::now() + SNAPSHOT_EMIT_INTERVAL;
+    let mut next_moving_crosshair_tick = Instant::now();
 
     while !stop_flag.load(Ordering::SeqCst) {
         let timeout = compute_consumer_timeout(
@@ -547,6 +582,7 @@ fn consumer_loop(
             next_counter_maintenance,
             next_counter_due,
             next_periodic_emit,
+            next_moving_crosshair_tick,
             pending_shots.first().map(|shot| shot.ready_at),
         );
         match rx.recv_timeout(timeout) {
@@ -691,6 +727,7 @@ fn consumer_loop(
                     &mut next_counter_maintenance,
                     &mut next_counter_due,
                     &mut next_periodic_emit,
+                    &mut next_moving_crosshair_tick,
                     &mut pending_shots,
                 );
             }
@@ -709,6 +746,7 @@ fn consumer_loop(
                     &mut next_counter_maintenance,
                     &mut next_counter_due,
                     &mut next_periodic_emit,
+                    &mut next_moving_crosshair_tick,
                     &mut pending_shots,
                 );
             }
@@ -723,6 +761,7 @@ fn compute_consumer_timeout(
     next_counter_maintenance: Instant,
     next_counter_due: Option<f64>,
     next_periodic_emit: Instant,
+    next_moving_crosshair_tick: Instant,
     next_confirmation: Option<Instant>,
 ) -> Duration {
     let now = Instant::now();
@@ -738,6 +777,9 @@ fn compute_consumer_timeout(
             timeout = timeout.min(next_analysis_tick.saturating_duration_since(now));
         }
         if control.counter_strafing_enabled.load(Ordering::Acquire) {
+            if control.moving_crosshair_enabled.load(Ordering::Acquire) {
+                timeout = timeout.min(next_moving_crosshair_tick.saturating_duration_since(now));
+            }
             timeout = timeout.min(next_periodic_emit.saturating_duration_since(now));
             timeout = timeout.min(next_counter_maintenance.saturating_duration_since(now));
             if let Some(due) = next_counter_due {
@@ -790,6 +832,7 @@ fn run_due_consumer_tasks(
     next_counter_maintenance: &mut Instant,
     next_counter_due: &mut Option<f64>,
     next_periodic_emit: &mut Instant,
+    next_moving_crosshair_tick: &mut Instant,
     pending_shots: &mut Vec<PendingShot>,
 ) {
     let now_instant = Instant::now();
@@ -882,6 +925,39 @@ fn run_due_consumer_tasks(
 
     let counter_enabled =
         control.is_some_and(|control| control.counter_strafing_enabled.load(Ordering::Acquire));
+    let moving_crosshair_enabled = control
+        .is_some_and(|control| control.moving_crosshair_enabled.load(Ordering::Acquire));
+    if counter_enabled && moving_crosshair_enabled && now_instant >= *next_moving_crosshair_tick {
+        let snapshot = {
+            let runtime = app.state::<CounterStrafingRuntime>();
+            let mut inner = runtime.inner.lock().unwrap();
+            if inner.settings.moving_crosshair_enabled && inner.counter_strafing_listening {
+                let settings = inner.settings.clone();
+                inner.moving_crosshair.advance(now, &settings);
+                let snapshot = build_moving_crosshair_snapshot(&inner);
+                if inner.last_moving_crosshair_snapshot.as_ref() != Some(&snapshot) {
+                    inner.last_moving_crosshair_snapshot = Some(snapshot.clone());
+                    Some(snapshot)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(snapshot) = snapshot {
+            if let Ok(guard) = shared.lock() {
+                guard.ipc_stream_queue.push_moving_crosshair(&snapshot);
+                if let Some(signal) = guard.snapshot_signal.as_ref() {
+                    signal.bump();
+                }
+            }
+        }
+        *next_moving_crosshair_tick = now_instant + MOVING_CROSSHAIR_INTERVAL;
+    } else if !moving_crosshair_enabled {
+        *next_moving_crosshair_tick = now_instant;
+    }
+
     if counter_enabled && now_instant >= *next_periodic_emit {
         let pending = {
             let runtime = app.state::<CounterStrafingRuntime>();
@@ -1488,6 +1564,7 @@ fn flush_gamebar_layout(queue: &ipc_server::IpcStreamQueue, layout: &GameBarWidg
 struct GameBarRuntimePayload {
     assessment: CounterStrafingAssessmentSnapshot,
     shooting: ShootingHudIpcSnapshot,
+    moving_crosshair: MovingCrosshairSnapshot,
     layout: GameBarWidgetLayout,
     analysis: Option<SharedInputAnalysis>,
     recoil_decor: RecoilHudDecor,
@@ -1514,11 +1591,20 @@ fn copy_gamebar_runtime_payload(inner: &RuntimeInner) -> GameBarRuntimePayload {
     GameBarRuntimePayload {
         assessment,
         shooting,
+        moving_crosshair: build_moving_crosshair_snapshot(inner),
         layout: build_gamebar_layout(inner),
         analysis: inner.input_analysis.clone(),
         recoil_decor: recoil_hud_decor(inner),
         air_decor: air_sync_hud_decor(inner),
     }
+}
+
+fn build_moving_crosshair_snapshot(inner: &RuntimeInner) -> MovingCrosshairSnapshot {
+    inner.moving_crosshair.snapshot(
+        &inner.settings,
+        inner.counter_strafing_listening,
+        inner.gsi.active_weapon_name(),
+    )
 }
 
 fn assemble_gamebar_ipc_snapshot(payload: GameBarRuntimePayload) -> GameBarIpcSnapshot {
@@ -1541,6 +1627,7 @@ fn assemble_gamebar_ipc_snapshot(payload: GameBarRuntimePayload) -> GameBarIpcSn
         shooting: Some(payload.shooting),
         recoil_trace: Some(recoil_trace),
         air_strafe_sync: Some(air_strafe_sync),
+        moving_crosshair: Some(payload.moving_crosshair),
         layout: payload.layout,
     }
 }

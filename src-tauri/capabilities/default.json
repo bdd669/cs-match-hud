@@ -65,6 +65,7 @@
     "allow-reset-key-map",
     "allow-get-counter-strafing-assessment-snapshot",
     "allow-clear-counter-strafing-assessment-records",
+    "allow-export-counter-strafing-tuning-samples",
     "allow-show-counter-strafing-assessment-hud",
     "allow-hide-counter-strafing-assessment-hud",
     "allow-save-counter-strafing-assessment-hud-bounds",

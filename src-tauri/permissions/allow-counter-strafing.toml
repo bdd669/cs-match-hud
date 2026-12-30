@@ -217,3 +217,8 @@ commands.allow = ["hide_counter_strafing_assessment_hud"]
 identifier = "allow-save-counter-strafing-assessment-hud-bounds"
 description = "允许保存急停评估 HUD 位置与尺寸"
 commands.allow = ["save_counter_strafing_assessment_hud_bounds"]
+
+[[permission]]
+identifier = "allow-export-counter-strafing-tuning-samples"
+description = "允许把急停调参样本导出为 CSV 或 JSON"
+commands.allow = ["export_counter_strafing_tuning_samples"]

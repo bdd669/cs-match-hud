@@ -204,6 +204,13 @@ export async function clearCounterStrafingAssessmentRecords(): Promise<CounterSt
   return invoke<CounterStrafingAssessmentSnapshot>('clear_counter_strafing_assessment_records');
 }
 
+export async function exportCounterStrafingTuningSamples(
+  path: string,
+  content: string,
+): Promise<void> {
+  return invoke<void>('export_counter_strafing_tuning_samples', { path, content });
+}
+
 export async function showCounterStrafingAssessmentHud(): Promise<CounterStrafingAssessmentSnapshot> {
   return invoke<CounterStrafingAssessmentSnapshot>('show_counter_strafing_assessment_hud');
 }

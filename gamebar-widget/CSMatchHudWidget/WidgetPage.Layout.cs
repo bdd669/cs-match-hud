@@ -530,6 +530,7 @@ namespace CSMatchHudWidget
         {
             ApplyUnifiedWidgetLayout(null);
             RefreshExtendedVisuals();
+            RenderMovingCrosshair();
             QueueRuntimeReport();
         }
 

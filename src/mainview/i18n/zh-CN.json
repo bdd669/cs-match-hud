@@ -319,6 +319,15 @@
     "tapHelp": "默认 90ms。点射按住不超过这么久，只记一发。偏短=连点各算一发；偏长=长按才开始连发采样。",
     "autoFireHelp": "默认 100ms。按住连发时，每隔多久记一根柱子。只影响连发记录频率，不影响单点判定。",
     "crouchGraceHelp": "默认 45ms。松蹲后这段时间内开枪，仍按稳定算。蹲起打法可酌情调大。",
-    "crouchRecoveryHelp": "默认 90ms。蹲起宽限过后，误差慢慢恢复正常的过渡时间。偏长=蹲后更久仍偏宽容。"
+    "crouchRecoveryHelp": "默认 90ms。蹲起宽限过后，误差慢慢恢复正常的过渡时间。偏长=蹲后更久仍偏宽容。",
+    "movingCrosshair": "移动准星（Game Bar）",
+    "movingCrosshairDesc": "按键模型估算地速，准星随速度扩散；不是游戏真实地速",
+    "movingCrosshairEnabled": "启用移动准星",
+    "movingCrosshairShowSpeed": "显示估算速度",
+    "movingCrosshairBaseGap": "静止间隙 (px)",
+    "movingCrosshairMaxGap": "满速间隙 (px)",
+    "movingCrosshairLength": "准星线长 (px)",
+    "movingCrosshairThickness": "准星粗细 (px)",
+    "movingCrosshairHelp": "需开始急停记录并固定 Game Bar 小组件；把小组件中心对准屏幕中心。绿色表示估算速度已低于准确阈值，黄色表示仍在移动。撞墙、斜坡、击退、空中加速会让估算偏离。"
   }
 }

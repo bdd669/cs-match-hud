@@ -127,6 +127,7 @@ pub fn run() {
             counter_strafing::runtime::hide_air_strafe_sync_hud,
             counter_strafing::runtime::get_counter_strafing_assessment_snapshot,
             counter_strafing::runtime::clear_counter_strafing_assessment_records,
+            counter_strafing::runtime::export_counter_strafing_tuning_samples,
             counter_strafing::runtime::show_counter_strafing_assessment_hud,
             counter_strafing::runtime::hide_counter_strafing_assessment_hud,
             counter_strafing::runtime::save_counter_strafing_assessment_hud_bounds,

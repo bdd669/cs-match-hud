@@ -338,6 +338,9 @@ pub struct CounterStrafingAssessmentRecord {
     pub is_perfect: bool,
     pub is_success: bool,
     pub timestamp_ms: u64,
+    /// 原方向键从按下到松开的时长；旧样本或漏掉按下事件时为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_key_hold_ms: Option<f64>,
     #[serde(default)]
     pub context_mode: SampleContextMode,
 }
@@ -922,8 +925,45 @@ pub struct GameBarIpcSnapshot {
     pub recoil_trace: Option<RecoilTraceSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub air_strafe_sync: Option<AirStrafeSyncSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving_crosshair: Option<MovingCrosshairSnapshot>,
     #[serde(default)]
     pub layout: GameBarWidgetLayout,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MovingCrosshairSnapshot {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub listening: bool,
+    #[serde(default)]
+    pub speed_ratio: f64,
+    #[serde(default)]
+    pub estimated_speed_units: f64,
+    #[serde(default)]
+    pub weapon_max_speed_units: f64,
+    #[serde(default)]
+    pub accuracy_threshold_units: f64,
+    #[serde(default)]
+    pub accurate: bool,
+    #[serde(default)]
+    pub crouching: bool,
+    #[serde(default)]
+    pub walking: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weapon_name: Option<String>,
+    #[serde(default = "default_true")]
+    pub show_speed: bool,
+    #[serde(default = "default_moving_crosshair_base_gap_px")]
+    pub base_gap_px: f64,
+    #[serde(default = "default_moving_crosshair_max_gap_px")]
+    pub max_gap_px: f64,
+    #[serde(default = "default_moving_crosshair_length_px")]
+    pub length_px: f64,
+    #[serde(default = "default_moving_crosshair_thickness_px")]
+    pub thickness_px: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1189,6 +1229,18 @@ pub struct CounterStrafingSettings {
     pub recoil_trace_hud_background_color: String,
     #[serde(default = "default_hud_background_color")]
     pub air_strafe_sync_hud_background_color: String,
+    #[serde(default)]
+    pub moving_crosshair_enabled: bool,
+    #[serde(default = "default_true")]
+    pub moving_crosshair_show_speed: bool,
+    #[serde(default = "default_moving_crosshair_base_gap_px")]
+    pub moving_crosshair_base_gap_px: f64,
+    #[serde(default = "default_moving_crosshair_max_gap_px")]
+    pub moving_crosshair_max_gap_px: f64,
+    #[serde(default = "default_moving_crosshair_length_px")]
+    pub moving_crosshair_length_px: f64,
+    #[serde(default = "default_moving_crosshair_thickness_px")]
+    pub moving_crosshair_thickness_px: f64,
     #[serde(default)]
     pub game_bar_widget: CounterStrafingWidgetSettings,
     #[serde(default, skip_serializing)]
@@ -1559,6 +1611,18 @@ fn default_hud_chart_opacity() -> f64 {
 fn default_gsi_enhancement_enabled() -> bool {
     true
 }
+fn default_moving_crosshair_base_gap_px() -> f64 {
+    4.0
+}
+fn default_moving_crosshair_max_gap_px() -> f64 {
+    28.0
+}
+fn default_moving_crosshair_length_px() -> f64 {
+    10.0
+}
+fn default_moving_crosshair_thickness_px() -> f64 {
+    2.0
+}
 
 fn normalize_layout_document(document: &mut HudLayoutDocument) {
     document.version = default_layout_version();
@@ -1748,6 +1812,12 @@ impl Default for CounterStrafingSettings {
             recoil_trace_stroke_color: default_recoil_trace_stroke_color(),
             recoil_trace_hud_background_color: default_hud_background_color(),
             air_strafe_sync_hud_background_color: default_hud_background_color(),
+            moving_crosshair_enabled: false,
+            moving_crosshair_show_speed: default_true(),
+            moving_crosshair_base_gap_px: default_moving_crosshair_base_gap_px(),
+            moving_crosshair_max_gap_px: default_moving_crosshair_max_gap_px(),
+            moving_crosshair_length_px: default_moving_crosshair_length_px(),
+            moving_crosshair_thickness_px: default_moving_crosshair_thickness_px(),
             game_bar_widget: CounterStrafingWidgetSettings::default(),
             hud_layout: HudLayoutDocument::default(),
         }

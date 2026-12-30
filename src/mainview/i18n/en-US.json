@@ -319,6 +319,15 @@
     "tapHelp": "Default 90ms. A press shorter than this records one tap instead of automatic fire.",
     "autoFireHelp": "Default 100ms. Sampling interval while Mouse 1 is held; it does not affect tap grading.",
     "crouchGraceHelp": "Default 45ms. Shots inside this window after releasing crouch remain stable.",
-    "crouchRecoveryHelp": "Default 90ms. Transition back to normal error after the crouch-release grace period."
+    "crouchRecoveryHelp": "Default 90ms. Transition back to normal error after the crouch-release grace period.",
+    "movingCrosshair": "Moving crosshair (Game Bar)",
+    "movingCrosshairDesc": "Estimate ground speed from keys and expand the crosshair with speed; this is not the game’s true velocity",
+    "movingCrosshairEnabled": "Enable moving crosshair",
+    "movingCrosshairShowSpeed": "Show estimated speed",
+    "movingCrosshairBaseGap": "Resting gap (px)",
+    "movingCrosshairMaxGap": "Full-speed gap (px)",
+    "movingCrosshairLength": "Line length (px)",
+    "movingCrosshairThickness": "Line thickness (px)",
+    "movingCrosshairHelp": "Start counter-strafe recording and pin the Game Bar widget with its center aligned to the screen center. Green means estimated speed is below the accurate threshold; amber means still moving. Walls, slopes, knockback, and air acceleration can make the estimate diverge."
   }
 }

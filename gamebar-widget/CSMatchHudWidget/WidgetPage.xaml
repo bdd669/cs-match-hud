@@ -245,6 +245,19 @@
             </Canvas>
         </Viewbox>
 
+        <Canvas x:Name="MovingCrosshairOverlay" IsHitTestVisible="False" Visibility="Collapsed">
+            <Line x:Name="CrosshairLeftShadow" Stroke="#CC000000" StrokeStartLineCap="Square" StrokeEndLineCap="Square"/>
+            <Line x:Name="CrosshairRightShadow" Stroke="#CC000000" StrokeStartLineCap="Square" StrokeEndLineCap="Square"/>
+            <Line x:Name="CrosshairTopShadow" Stroke="#CC000000" StrokeStartLineCap="Square" StrokeEndLineCap="Square"/>
+            <Line x:Name="CrosshairBottomShadow" Stroke="#CC000000" StrokeStartLineCap="Square" StrokeEndLineCap="Square"/>
+            <Line x:Name="CrosshairLeft" Stroke="#FF4ADE80" StrokeStartLineCap="Square" StrokeEndLineCap="Square"/>
+            <Line x:Name="CrosshairRight" Stroke="#FF4ADE80" StrokeStartLineCap="Square" StrokeEndLineCap="Square"/>
+            <Line x:Name="CrosshairTop" Stroke="#FF4ADE80" StrokeStartLineCap="Square" StrokeEndLineCap="Square"/>
+            <Line x:Name="CrosshairBottom" Stroke="#FF4ADE80" StrokeStartLineCap="Square" StrokeEndLineCap="Square"/>
+            <Ellipse x:Name="CrosshairDot" Width="3" Height="3" Fill="#FF4ADE80"/>
+            <TextBlock x:Name="CrosshairSpeedText" Width="140" TextAlignment="Center" FontSize="12" FontWeight="SemiBold" Foreground="#FFF8FAFC"/>
+        </Canvas>
+
         <Border x:Name="StatusOverlay" Background="Transparent" Visibility="Visible">
             <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
                 <TextBlock x:Name="StatusText" Text="请运行 CS 对局 HUD 并开始记录" FontSize="13" FontWeight="SemiBold" Foreground="#F8FAFC" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"/>

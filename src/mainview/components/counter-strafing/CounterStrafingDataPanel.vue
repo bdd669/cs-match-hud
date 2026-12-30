@@ -18,6 +18,7 @@ import {
 import CounterStrafingLineChart from './CounterStrafingLineChart.vue';
 import AssessmentChartStyleControls from './AssessmentChartStyleControls.vue';
 import ShootingErrorBars from './ShootingErrorBars.vue';
+import TuningAnalysisPanel from './TuningAnalysisPanel.vue';
 import type {
   CounterStrafingAssessmentRecord,
   CounterStrafingAssessmentSnapshot,
@@ -74,6 +75,13 @@ const isRecording = computed(
   () => props.assessmentSnapshot.listening
     || props.snapshot.listening,
 );
+
+const tuningKeyLabels = computed(() => ({
+  left: props.snapshot.keyMap?.left.label ?? 'A',
+  right: props.snapshot.keyMap?.right.label ?? 'D',
+  forward: props.snapshot.keyMap?.forward.label ?? 'W',
+  back: props.snapshot.keyMap?.back.label ?? 'S',
+}));
 
 const assessmentCount = computed(() => props.assessmentSnapshot.records.length);
 const shotCount = computed(() => props.snapshot.shotRecords.length);
@@ -426,6 +434,11 @@ const shootingKpis = computed(() => [
         />
       </div>
     </section>
+
+    <TuningAnalysisPanel
+      :records="assessmentSnapshot.records"
+      :key-labels="tuningKeyLabels"
+    />
 
     <!-- 开枪稳定 -->
     <section class="overflow-hidden rounded-lg border border-border bg-surface shadow-sm">

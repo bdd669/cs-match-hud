@@ -436,6 +436,7 @@ export interface CounterStrafingAssessmentRecord {
   isPerfect: boolean;
   isSuccess: boolean;
   timestampMs: number;
+  fromKeyHoldMs?: number | null;
   contextMode?: SampleContextMode;
 }
 
@@ -541,6 +542,12 @@ export interface CounterStrafingSettings {
   recoilTraceCountsPerPixel: number;
   recoilTraceStrokeWidth: number;
   recoilTraceStrokeColor: string;
+  movingCrosshairEnabled: boolean;
+  movingCrosshairShowSpeed: boolean;
+  movingCrosshairBaseGapPx: number;
+  movingCrosshairMaxGapPx: number;
+  movingCrosshairLengthPx: number;
+  movingCrosshairThicknessPx: number;
   gameBarWidget: CounterStrafingWidgetSettings;
   hudLayout: HudLayoutDocument;
 }
@@ -766,6 +773,12 @@ export function mergeCounterStrafingSettings(
       loaded.recoilTraceStrokeWidth ?? DEFAULT_RECOIL_TRACE_STROKE_WIDTH,
     ),
     recoilTraceStrokeColor: clampRecoilTraceStrokeColor(loaded.recoilTraceStrokeColor),
+    movingCrosshairEnabled: loaded.movingCrosshairEnabled ?? false,
+    movingCrosshairShowSpeed: loaded.movingCrosshairShowSpeed ?? true,
+    movingCrosshairBaseGapPx: Math.min(40, Math.max(0, loaded.movingCrosshairBaseGapPx ?? 4)),
+    movingCrosshairMaxGapPx: Math.min(80, Math.max(4, loaded.movingCrosshairMaxGapPx ?? 28)),
+    movingCrosshairLengthPx: Math.min(40, Math.max(2, loaded.movingCrosshairLengthPx ?? 10)),
+    movingCrosshairThicknessPx: Math.min(8, Math.max(1, loaded.movingCrosshairThicknessPx ?? 2)),
     gameBarWidget,
     hudLayout,
     keyMap: {
@@ -835,6 +848,12 @@ export const DEFAULT_COUNTER_STRAFING_SETTINGS: CounterStrafingSettings = {
   recoilTraceCountsPerPixel: 10,
   recoilTraceStrokeWidth: DEFAULT_RECOIL_TRACE_STROKE_WIDTH,
   recoilTraceStrokeColor: DEFAULT_RECOIL_TRACE_STROKE_COLOR,
+  movingCrosshairEnabled: false,
+  movingCrosshairShowSpeed: true,
+  movingCrosshairBaseGapPx: 4,
+  movingCrosshairMaxGapPx: 28,
+  movingCrosshairLengthPx: 10,
+  movingCrosshairThicknessPx: 2,
   gameBarWidget: {
     showAssessmentChart: true,
     showShootingChart: true,

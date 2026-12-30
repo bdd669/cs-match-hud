@@ -64,6 +64,7 @@ namespace CSMatchHudWidget
         private string _recoilBackgroundColor = "#00000000";
         private string _airSyncBackgroundColor = "#00000000";
         private LayoutFingerprint _lastLayoutFingerprint;
+        private JsonObject _movingCrosshairState;
 
         public WidgetPage()
         {
@@ -321,6 +322,14 @@ namespace CSMatchHudWidget
                 && assessmentRecordValue.ValueType == JsonValueType.Object)
             {
                 ApplyAssessmentRecordDelta(assessmentRecordValue.GetObject());
+                return true;
+            }
+
+            if (type == "movingCrosshair"
+                && json.TryGetValue("state", out var crosshairValue)
+                && crosshairValue.ValueType == JsonValueType.Object)
+            {
+                ApplyMovingCrosshair(crosshairValue.GetObject());
                 return true;
             }
 
@@ -772,6 +781,9 @@ namespace CSMatchHudWidget
             _assessmentChart.Reset();
             _shootingChart.Reset();
             ResetExtendedVisuals();
+            _movingCrosshairState = null;
+            MovingCrosshairOverlay.Visibility = Visibility.Collapsed;
+            DesignCanvas.Visibility = Visibility.Visible;
             HideComboImmediate();
             _lastLayoutFingerprint = default(LayoutFingerprint);
         }
@@ -819,6 +831,16 @@ namespace CSMatchHudWidget
             }
             ApplyAssessment(root);
             ApplyShooting(root);
+            if (TryGetObject(root, "movingCrosshair", out var movingCrosshair))
+            {
+                ApplyMovingCrosshair(movingCrosshair);
+            }
+            else
+            {
+                _movingCrosshairState = null;
+                MovingCrosshairOverlay.Visibility = Visibility.Collapsed;
+                DesignCanvas.Visibility = Visibility.Visible;
+            }
             ApplyInputAnalysis(root, false);
 
             var fingerprint = BuildChartFingerprint(root);
@@ -853,6 +875,93 @@ namespace CSMatchHudWidget
                 && Math.Abs(a.AssessmentHeight - b.AssessmentHeight) < 0.5
                 && Math.Abs(a.ShootingWidth - b.ShootingWidth) < 0.5
                 && Math.Abs(a.ShootingHeight - b.ShootingHeight) < 0.5;
+        }
+
+        private void ApplyMovingCrosshair(JsonObject state)
+        {
+            _movingCrosshairState = state;
+            RenderMovingCrosshair();
+        }
+
+        private void RenderMovingCrosshair()
+        {
+            var state = _movingCrosshairState;
+            if (state == null
+                || !JsonHelpers.GetBool(state, "enabled")
+                || !JsonHelpers.GetBool(state, "listening"))
+            {
+                MovingCrosshairOverlay.Visibility = Visibility.Collapsed;
+                DesignCanvas.Visibility = Visibility.Visible;
+                return;
+            }
+
+            var width = WidgetRoot.ActualWidth;
+            var height = WidgetRoot.ActualHeight;
+            if (width <= 0 || height <= 0)
+            {
+                return;
+            }
+
+            var speedRatio = Math.Max(0, Math.Min(1, JsonHelpers.GetNumber(state, "speedRatio")));
+            var baseGap = Math.Max(0, Math.Min(40, JsonHelpers.GetNumber(state, "baseGapPx", 4)));
+            var maxGap = Math.Max(baseGap, Math.Min(80, JsonHelpers.GetNumber(state, "maxGapPx", 28)));
+            var length = Math.Max(2, Math.Min(40, JsonHelpers.GetNumber(state, "lengthPx", 10)));
+            var thickness = Math.Max(1, Math.Min(8, JsonHelpers.GetNumber(state, "thicknessPx", 2)));
+            var gap = baseGap + (maxGap - baseGap) * speedRatio;
+            var centerX = width / 2;
+            var centerY = height / 2;
+            var accurate = JsonHelpers.GetBool(state, "accurate", true);
+            var brush = new SolidColorBrush(accurate
+                ? Color.FromArgb(0xFF, 0x4A, 0xDE, 0x80)
+                : Color.FromArgb(0xFF, 0xFB, 0xBF, 0x24));
+
+            SetCrosshairLine(CrosshairLeftShadow, centerX - gap - length, centerY, centerX - gap, centerY, thickness + 2, null);
+            SetCrosshairLine(CrosshairRightShadow, centerX + gap, centerY, centerX + gap + length, centerY, thickness + 2, null);
+            SetCrosshairLine(CrosshairTopShadow, centerX, centerY - gap - length, centerX, centerY - gap, thickness + 2, null);
+            SetCrosshairLine(CrosshairBottomShadow, centerX, centerY + gap, centerX, centerY + gap + length, thickness + 2, null);
+            SetCrosshairLine(CrosshairLeft, centerX - gap - length, centerY, centerX - gap, centerY, thickness, brush);
+            SetCrosshairLine(CrosshairRight, centerX + gap, centerY, centerX + gap + length, centerY, thickness, brush);
+            SetCrosshairLine(CrosshairTop, centerX, centerY - gap - length, centerX, centerY - gap, thickness, brush);
+            SetCrosshairLine(CrosshairBottom, centerX, centerY + gap, centerX, centerY + gap + length, thickness, brush);
+
+            CrosshairDot.Fill = brush;
+            Canvas.SetLeft(CrosshairDot, centerX - CrosshairDot.Width / 2);
+            Canvas.SetTop(CrosshairDot, centerY - CrosshairDot.Height / 2);
+
+            var showSpeed = JsonHelpers.GetBool(state, "showSpeed", true);
+            CrosshairSpeedText.Visibility = showSpeed ? Visibility.Visible : Visibility.Collapsed;
+            if (showSpeed)
+            {
+                var estimated = JsonHelpers.GetNumber(state, "estimatedSpeedUnits");
+                var threshold = JsonHelpers.GetNumber(state, "accuracyThresholdUnits");
+                CrosshairSpeedText.Text = $"≈{estimated:F0} u/s · ≤{threshold:F0}";
+                CrosshairSpeedText.Foreground = brush;
+                Canvas.SetLeft(CrosshairSpeedText, centerX - CrosshairSpeedText.Width / 2);
+                Canvas.SetTop(CrosshairSpeedText, centerY + gap + length + 6);
+            }
+
+            DesignCanvas.Visibility = Visibility.Collapsed;
+            MovingCrosshairOverlay.Visibility = Visibility.Visible;
+        }
+
+        private static void SetCrosshairLine(
+            Windows.UI.Xaml.Shapes.Line line,
+            double x1,
+            double y1,
+            double x2,
+            double y2,
+            double thickness,
+            Brush brush)
+        {
+            line.X1 = x1;
+            line.Y1 = y1;
+            line.X2 = x2;
+            line.Y2 = y2;
+            line.StrokeThickness = thickness;
+            if (brush != null)
+            {
+                line.Stroke = brush;
+            }
         }
 
         private void ApplyAssessment(JsonObject root)

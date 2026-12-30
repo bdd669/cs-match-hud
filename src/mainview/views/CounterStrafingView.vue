@@ -5,6 +5,7 @@ import {
   BookOpen,
   ChartColumn,
   CircleStop,
+  Crosshair,
   Gauge,
   Keyboard,
   LayoutDashboard,
@@ -682,6 +683,47 @@ function applyUpcomingTabWidth() {
                 <RotateCcw class="h-3.5 w-3.5" />
                 {{ t('counter.resetMovement') }}
               </button>
+            </SettingsCard>
+
+
+            <SettingsCard :title="t('counter.movingCrosshair')" :description="t('counter.movingCrosshairDesc')" :icon="Crosshair">
+              <div class="space-y-4">
+                <div class="grid gap-3 sm:grid-cols-2">
+                  <label class="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-border bg-surface px-3.5 py-3">
+                    <span class="text-[12px] font-medium text-fg-secondary">{{ t('counter.movingCrosshairEnabled') }}</span>
+                    <span class="relative inline-flex shrink-0 items-center">
+                      <input type="checkbox" class="peer sr-only" :checked="settings.movingCrosshairEnabled" :aria-label="t('counter.movingCrosshairEnabled')" @change="applySettings({ movingCrosshairEnabled: ($event.target as HTMLInputElement).checked })" />
+                      <span :class="switchTrackClass" aria-hidden="true" />
+                    </span>
+                  </label>
+                  <label class="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-border bg-surface px-3.5 py-3">
+                    <span class="text-[12px] font-medium text-fg-secondary">{{ t('counter.movingCrosshairShowSpeed') }}</span>
+                    <span class="relative inline-flex shrink-0 items-center">
+                      <input type="checkbox" class="peer sr-only" :checked="settings.movingCrosshairShowSpeed" :aria-label="t('counter.movingCrosshairShowSpeed')" @change="applySettings({ movingCrosshairShowSpeed: ($event.target as HTMLInputElement).checked })" />
+                      <span :class="switchTrackClass" aria-hidden="true" />
+                    </span>
+                  </label>
+                </div>
+                <div class="grid gap-4 sm:grid-cols-2">
+                  <label class="block space-y-1.5">
+                    <span class="text-[12px] font-medium text-fg-secondary">{{ t('counter.movingCrosshairBaseGap') }}</span>
+                    <input :value="settings.movingCrosshairBaseGapPx" type="number" min="0" max="40" step="1" class="w-full rounded-lg border border-border bg-surface px-3 py-2 text-[13px] tabular-nums text-fg outline-none focus:border-accent" @input="patchNumberSetting('movingCrosshairBaseGapPx', ($event.target as HTMLInputElement).value)" @change="patchNumberSetting('movingCrosshairBaseGapPx', ($event.target as HTMLInputElement).value, 0)" />
+                  </label>
+                  <label class="block space-y-1.5">
+                    <span class="text-[12px] font-medium text-fg-secondary">{{ t('counter.movingCrosshairMaxGap') }}</span>
+                    <input :value="settings.movingCrosshairMaxGapPx" type="number" min="4" max="80" step="1" class="w-full rounded-lg border border-border bg-surface px-3 py-2 text-[13px] tabular-nums text-fg outline-none focus:border-accent" @input="patchNumberSetting('movingCrosshairMaxGapPx', ($event.target as HTMLInputElement).value)" @change="patchNumberSetting('movingCrosshairMaxGapPx', ($event.target as HTMLInputElement).value, 0)" />
+                  </label>
+                  <label class="block space-y-1.5">
+                    <span class="text-[12px] font-medium text-fg-secondary">{{ t('counter.movingCrosshairLength') }}</span>
+                    <input :value="settings.movingCrosshairLengthPx" type="number" min="2" max="40" step="1" class="w-full rounded-lg border border-border bg-surface px-3 py-2 text-[13px] tabular-nums text-fg outline-none focus:border-accent" @input="patchNumberSetting('movingCrosshairLengthPx', ($event.target as HTMLInputElement).value)" @change="patchNumberSetting('movingCrosshairLengthPx', ($event.target as HTMLInputElement).value, 0)" />
+                  </label>
+                  <label class="block space-y-1.5">
+                    <span class="text-[12px] font-medium text-fg-secondary">{{ t('counter.movingCrosshairThickness') }}</span>
+                    <input :value="settings.movingCrosshairThicknessPx" type="number" min="1" max="8" step="0.5" class="w-full rounded-lg border border-border bg-surface px-3 py-2 text-[13px] tabular-nums text-fg outline-none focus:border-accent" @input="patchNumberSetting('movingCrosshairThicknessPx', ($event.target as HTMLInputElement).value)" @change="patchNumberSetting('movingCrosshairThicknessPx', ($event.target as HTMLInputElement).value, 0)" />
+                  </label>
+                </div>
+                <p class="text-[10px] leading-relaxed text-fg-muted">{{ t('counter.movingCrosshairHelp') }}</p>
+              </div>
             </SettingsCard>
 
             <SettingsCard :title="t('counter.fireSampling')" :description="t('counter.fireSamplingDesc')" :icon="Target">
