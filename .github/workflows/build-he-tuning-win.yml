@@ -54,9 +54,32 @@ jobs:
       - name: Build Windows executable
         run: npm run build
 
-      - name: Upload Windows executable
+      - name: Generate test signing certificate
+        shell: pwsh
+        run: ./gamebar-widget/generate-signing-certificate.ps1
+
+      - name: Build Game Bar widget
+        shell: pwsh
+        run: |
+          ./gamebar-widget/build-release.ps1
+          ./gamebar-widget/package-release.ps1
+
+      - name: Bundle app and widget
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force bundle | Out-Null
+          Copy-Item release/cs-match-hud.exe bundle/
+          Copy-Item release/gamebar-widget/*.zip bundle/
+          Compress-Archive -Path bundle/* -DestinationPath cs-match-hud-he-tuning.zip -Force
+          $hash = (Get-FileHash cs-match-hud-he-tuning.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  cs-match-hud-he-tuning.zip" | Out-File -Encoding ascii cs-match-hud-he-tuning.zip.sha256.txt
+          Get-ChildItem bundle, cs-match-hud-he-tuning.zip | Format-Table Name, Length
+
+      - name: Upload app and widget bundle
         uses: actions/upload-artifact@v4
         with:
           name: cs-match-hud-he-tuning-win
-          path: release/cs-match-hud.exe
+          path: |
+            cs-match-hud-he-tuning.zip
+            cs-match-hud-he-tuning.zip.sha256.txt
           if-no-files-found: error
