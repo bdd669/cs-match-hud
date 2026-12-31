@@ -340,6 +340,14 @@ pub struct CounterStrafingAssessmentRecord {
     pub timestamp_ms: u64,
     #[serde(default)]
     pub context_mode: SampleContextMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_role: Option<BindingRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_role: Option<BindingRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_hold_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertical_held: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

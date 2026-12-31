@@ -1187,6 +1187,10 @@ mod tests {
                 is_success: false,
                 timestamp_ms: 42,
                 context_mode: Default::default(),
+                from_role: None,
+                to_role: None,
+                from_hold_ms: None,
+                vertical_held: None,
             });
         assert_ne!(base, snapshot_revision(&snapshot));
     }
@@ -1263,6 +1267,10 @@ mod tests {
             is_success: false,
             timestamp_ms: 200,
             context_mode: Default::default(),
+            from_role: None,
+            to_role: None,
+            from_hold_ms: None,
+            vertical_held: None,
         });
 
         let lines = queue.drain();

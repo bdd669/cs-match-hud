@@ -10,6 +10,7 @@ import {
   LayoutDashboard,
   LineChart,
   Loader2,
+  Magnet,
   Play,
   RotateCcw,
   ShieldAlert,
@@ -23,6 +24,7 @@ import { currentLocale } from '../i18n';
 import CounterStrafingConsole from '../components/counter-strafing/CounterStrafingConsole.vue';
 import CounterStrafingDataPanel from '../components/counter-strafing/CounterStrafingDataPanel.vue';
 import CounterStrafingDataGuide from '../components/counter-strafing/CounterStrafingDataGuide.vue';
+import HeTuningPanel from '../modules/he-tuning/HeTuningPanel.vue';
 import SettingsCard from '../components/settings/SettingsCard.vue';
 import { useCounterStrafing } from '../composables/useCounterStrafing';
 import type { useGameBarWidget } from '../composables/useGameBarWidget';
@@ -42,20 +44,22 @@ const emit = defineEmits<{
   chooseDisplayMode: [];
 }>();
 
-type CounterStrafingTab = 'console' | 'data' | 'guide' | 'keys' | 'advanced';
+type CounterStrafingTab = 'console' | 'data' | 'heTuning' | 'guide' | 'keys' | 'advanced';
 
 const activeTab = ref<CounterStrafingTab>('console');
 
 const navItems = computed(() => [
   { id: 'console' as const, label: t('counter.console'), icon: LayoutDashboard },
   { id: 'data' as const, label: t('counter.data'), icon: BarChart3 },
+  { id: 'heTuning' as const, label: t('counter.heTuning'), icon: Magnet },
   { id: 'keys' as const, label: t('counter.keys'), icon: Keyboard },
   { id: 'advanced' as const, label: t('counter.advanced'), icon: SlidersHorizontal },
   { id: 'guide' as const, label: t('counter.guide'), icon: BookOpen },
 ]);
 
 const contentDesc = computed<Record<CounterStrafingTab, string>>(() => ({
-  console: t('counter.consoleDesc'), data: t('counter.dataDesc'), guide: t('counter.guideDesc'),
+  console: t('counter.consoleDesc'), data: t('counter.dataDesc'), heTuning: t('counter.heTuningDesc'),
+  guide: t('counter.guideDesc'),
   keys: t('counter.keysDesc'), advanced: t('counter.advancedDesc'),
 }));
 
@@ -127,7 +131,7 @@ const tabContentShellRef = ref<HTMLElement | null>(null);
 const tabShellMinHeight = ref<number | null>(null);
 
 function tabContentMaxWidth(tab: CounterStrafingTab): 'max-w-2xl' | 'max-w-5xl' {
-  return tab === 'data' || tab === 'console' ? 'max-w-5xl' : 'max-w-2xl';
+  return tab === 'data' || tab === 'console' || tab === 'heTuning' ? 'max-w-5xl' : 'max-w-2xl';
 }
 
 const contentWidthClass = ref<'max-w-2xl' | 'max-w-5xl'>(tabContentMaxWidth(activeTab.value));
@@ -299,6 +303,8 @@ function applyUpcomingTabWidth() {
             :assessment-chart-type="settings.assessmentChartType"
             @update:assessment-chart-type="cs.applySettings({ assessmentChartType: $event })"
           />
+
+          <HeTuningPanel v-else-if="activeTab === 'heTuning'" key="heTuning" />
 
           <CounterStrafingDataGuide v-else-if="activeTab === 'guide'" key="guide" />
 

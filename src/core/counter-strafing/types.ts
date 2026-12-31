@@ -423,6 +423,7 @@ export interface CounterStrafingSnapshot {
 }
 
 export type AssessmentAxis = 'horizontal' | 'vertical';
+export type AssessmentMovementRole = 'left' | 'right' | 'forward' | 'back';
 export type AssessmentTiming = 'early' | 'late' | 'perfect';
 export type AssessmentChartType = 'line' | 'scatter';
 
@@ -437,6 +438,10 @@ export interface CounterStrafingAssessmentRecord {
   isSuccess: boolean;
   timestampMs: number;
   contextMode?: SampleContextMode;
+  fromRole?: AssessmentMovementRole;
+  toRole?: AssessmentMovementRole;
+  fromHoldMs?: number;
+  verticalHeld?: boolean;
 }
 
 /** @deprecated use CounterStrafingAssessmentRecord */

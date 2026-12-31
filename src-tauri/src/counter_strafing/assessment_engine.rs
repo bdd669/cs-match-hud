@@ -39,14 +39,17 @@ impl MovementKey {
         }
     }
 
-    fn label(self, settings: &CounterStrafingSettings) -> String {
-        let role = match self {
+    fn role(self) -> BindingRole {
+        match self {
             MovementKey::Left => BindingRole::Left,
             MovementKey::Right => BindingRole::Right,
             MovementKey::Forward => BindingRole::Forward,
             MovementKey::Back => BindingRole::Back,
-        };
-        match settings.key_map.binding_for_role(role) {
+        }
+    }
+
+    fn label(self, settings: &CounterStrafingSettings) -> String {
+        match settings.key_map.binding_for_role(self.role()) {
             InputBinding::Keyboard { label, .. }
             | InputBinding::Mouse { label, .. }
             | InputBinding::Wheel { label, .. }
@@ -229,6 +232,13 @@ impl CounterStrafingAssessmentEngine {
             "偏晚".to_string()
         };
 
+        let from_press_time = self.key_states[from.index()].press_time;
+        let from_release_time = time - diff_secs.max(0.0);
+        let from_hold_ms = (from_press_time > 0.0 && from_release_time >= from_press_time)
+            .then(|| ((from_release_time - from_press_time) * 1000.0 * 10.0).round() / 10.0);
+        let vertical_held = self.key_states[MovementKey::Forward.index()].pressed
+            || self.key_states[MovementKey::Back.index()].pressed;
+
         let record = CounterStrafingAssessmentRecord {
             axis: from.axis(),
             from_key: from.label(&self.settings),
@@ -240,6 +250,10 @@ impl CounterStrafingAssessmentEngine {
             is_success,
             timestamp_ms: (time * 1000.0) as u64,
             context_mode: SampleContextMode::Basic,
+            from_role: Some(from.role()),
+            to_role: Some(to.role()),
+            from_hold_ms,
+            vertical_held: Some(vertical_held),
         };
 
         self.last_record_time = time;
@@ -432,6 +446,19 @@ mod tests {
         assert!(!r.is_perfect);
         assert!(r.is_success);
         assert_eq!(r.timing_label, "优秀");
+    }
+
+    #[test]
+    fn record_carries_role_hold_and_vertical_state() {
+        let mut e = engine();
+        e.handle_movement(BindingRole::Forward, true, 1.0);
+        e.handle_movement(BindingRole::Left, true, 1.1);
+        e.handle_movement(BindingRole::Left, false, 1.4);
+        let r = e.handle_movement(BindingRole::Right, true, 1.415).unwrap();
+        assert_eq!(r.from_role, Some(BindingRole::Left));
+        assert_eq!(r.to_role, Some(BindingRole::Right));
+        assert_eq!(r.from_hold_ms, Some(300.0));
+        assert_eq!(r.vertical_held, Some(true));
     }
 
     #[test]
