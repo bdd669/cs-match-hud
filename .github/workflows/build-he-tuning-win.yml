@@ -1,0 +1,59 @@
+name: Build HE Tuning (Windows)
+
+on:
+  push:
+    branches: [he-tuning]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-he-tuning-win-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Setup Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Run HE tuning frontend tests
+        run: npx vitest run src/core/he-tuning src/mainview/modules/he-tuning
+
+      - name: Build Windows executable
+        run: npm run build
+
+      - name: Upload Windows executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: cs-match-hud-he-tuning-win
+          path: release/cs-match-hud.exe
+          if-no-files-found: error
